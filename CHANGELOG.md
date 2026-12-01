@@ -16,6 +16,14 @@ Every pull request with a user-visible change adds an entry under
   information panel. Covers supergroups (paginated, capped at 2000 members)
   and basic groups; departed members are excluded.
 - Declare the `group_info` capability.
+- `GroupAdmin`: add a member, remove one, promote or demote an admin and leave
+  the group (a supergroup leaves through `channels.leaveChannel`, a basic group
+  through `messages.deleteChatUser`), answering with the refreshed snapshot and
+  reporting a provider refusal as a message instead of an error.
+- `SearchDirectory`: wrap `contacts.search` with a bounded page and cache the
+  users it finds, so an add-member picker can offer provider contacts and invite
+  them by id.
+- Declare the `group_admin` and `contact_directory` capabilities.
 
 
 ## [0.1.5] - 2026-11-27
