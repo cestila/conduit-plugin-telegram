@@ -168,6 +168,9 @@ const (
 	// registra como peer y cualquier acción sobre él (marcar leído, enviar) responde
 	// "chat de Telegram desconocido" para siempre.
 	archiveFolderID = 1
+	// secondArchiveFolderID es la segunda carpeta de archivo que Telegram permite
+	// (FolderID 2). Los chats guardados ahí fallan igual que los del primer archivo.
+	secondArchiveFolderID = 2
 )
 
 // dialogsAPI es la parte de la API de Telegram que usa la sincronización de chats.
@@ -186,8 +189,9 @@ func (p *TelegramPlugin) syncDialogsAPI(ctx context.Context, api dialogsAPI) {
 	p.lastDialogSync = time.Now()
 	p.mu.Unlock()
 
-	p.syncDialogFolder(ctx, api, mainFolderID)
-	p.syncDialogFolder(ctx, api, archiveFolderID)
+	for _, folderID := range []int{mainFolderID, archiveFolderID, secondArchiveFolderID} {
+		p.syncDialogFolder(ctx, api, folderID)
+	}
 }
 
 // syncDialogFolder pagina una sola carpeta de diálogos (0 principal, 1 archivo).

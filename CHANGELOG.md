@@ -11,7 +11,7 @@ Every pull request with a user-visible change adds an entry under
 
 ### Fixed
 
-- Dialog sync now lists the archive folder too. Chats the user keeps archived were
+- Dialog sync now lists both archive folders (0, 1 and 2) as well as the main one. Chats the user keeps archived were
   never registered as peers, so marking them read or sending to them failed with
   "chat de Telegram desconocido" on every attempt, and the retry after a failed
   lookup listed the same folder again.

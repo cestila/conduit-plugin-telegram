@@ -333,18 +333,19 @@ func TestSyncDialogsCoversArchiveFolder(t *testing.T) {
 	api := &fakeDialogsAPI{pages: []tg.MessagesDialogsClass{
 		channelDialogPage(true, 1, 2),
 		channelDialogPage(true, 3, 4),
+		channelDialogPage(true, 5, 6),
 	}}
 
 	p.syncDialogsAPI(context.Background(), api)
 
-	if len(api.dialogReqs) != 2 {
-		t.Fatalf("se esperaban dos pasadas (principal y archivo), peticiones=%d", len(api.dialogReqs))
+	if len(api.dialogReqs) != 3 {
+		t.Fatalf("se esperaban tres pasadas (principal y las dos de archivo), peticiones=%d", len(api.dialogReqs))
 	}
-	if got := api.dialogReqs[0].FolderID; got != mainFolderID {
-		t.Fatalf("la primera pasada debía ser la carpeta principal, FolderID=%d", got)
-	}
-	if got := api.dialogReqs[1].FolderID; got != archiveFolderID {
-		t.Fatalf("la segunda pasada debía ser el archivo, FolderID=%d", got)
+	wantFolders := []int{mainFolderID, archiveFolderID, secondArchiveFolderID}
+	for i, want := range wantFolders {
+		if got := api.dialogReqs[i].FolderID; got != want {
+			t.Fatalf("pasada %d: FolderID esperado %d, obtenido %d", i, want, got)
+		}
 	}
 
 	// Un grupo archivado queda registrado como peer y se puede operar.
