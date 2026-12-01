@@ -454,10 +454,9 @@ func (p *TelegramPlugin) MarkRead(ctx context.Context, req *conduitv1.PluginMark
 		peer = p.lookupPeer(req.GetRemoteChatId())
 	}
 	if peer == nil {
-		return &conduitv1.PluginMarkReadResponse{
-			Success:      false,
-			ErrorMessage: fmt.Sprintf("chat de Telegram desconocido: %s", req.GetRemoteChatId()),
-		}, nil
+		// El chat no está en la cuenta: no es un fallo transitorio, así que se informa
+		// como NotFound para que el core deje de reintentar el mismo pendiente.
+		return nil, status.Errorf(codes.NotFound, "chat de Telegram desconocido: %s", req.GetRemoteChatId())
 	}
 
 	maxID, _ := strconv.Atoi(req.GetMaxRemoteId())
