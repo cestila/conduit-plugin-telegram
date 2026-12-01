@@ -162,6 +162,12 @@ const (
 	dialogsPageLimit = 100
 	// maxDialogPages acota la paginación para no iterar sin fin.
 	maxDialogPages = 50
+	// mainFolderID es la carpeta por defecto de Telegram.
+	mainFolderID = 0
+	// archiveFolderID es la carpeta Archivo. Sin listarla, un grupo archivado nunca se
+	// registra como peer y cualquier acción sobre él (marcar leído, enviar) responde
+	// "chat de Telegram desconocido" para siempre.
+	archiveFolderID = 1
 )
 
 // dialogsAPI es la parte de la API de Telegram que usa la sincronización de chats.
@@ -172,15 +178,24 @@ type dialogsAPI interface {
 	MessagesGetHistory(ctx context.Context, request *tg.MessagesGetHistoryRequest) (tg.MessagesMessagesClass, error)
 }
 
-// syncDialogsAPI implementa syncDialogs sobre una API inyectable.
+// syncDialogsAPI implementa syncDialogs sobre una API inyectable: recorre la carpeta
+// principal y después la carpeta Archivo, porque los chats archivados también reciben
+// mensajes y hay que operarlos (por ejemplo marcar leídos).
 func (p *TelegramPlugin) syncDialogsAPI(ctx context.Context, api dialogsAPI) {
 	p.mu.Lock()
 	p.lastDialogSync = time.Now()
 	p.mu.Unlock()
 
+	p.syncDialogFolder(ctx, api, mainFolderID)
+	p.syncDialogFolder(ctx, api, archiveFolderID)
+}
+
+// syncDialogFolder pagina una sola carpeta de diálogos (0 principal, 1 archivo).
+func (p *TelegramPlugin) syncDialogFolder(ctx context.Context, api dialogsAPI, folderID int) {
 	req := &tg.MessagesGetDialogsRequest{
 		OffsetPeer: &tg.InputPeerEmpty{},
 		Limit:      dialogsPageLimit,
+		FolderID:   folderID,
 	}
 	for page := 0; page < maxDialogPages; page++ {
 		res, err := api.MessagesGetDialogs(ctx, req)
@@ -214,9 +229,10 @@ func (p *TelegramPlugin) syncDialogsAPI(ctx context.Context, api dialogsAPI) {
 		if next == nil || (next.OffsetDate == req.OffsetDate && next.OffsetID == req.OffsetID && sameInputPeer(next.OffsetPeer, req.OffsetPeer)) {
 			return // sin progreso: evita iterar sobre la misma página
 		}
+		next.FolderID = folderID
 		req = next
 	}
-	log.Printf("⚠️ se alcanzó el límite de %d páginas de chats de Telegram", maxDialogPages)
+	log.Printf("⚠️ se alcanzó el límite de %d páginas de chats de Telegram (carpeta %d)", maxDialogPages, folderID)
 }
 
 // nextDialogsRequest arma la petición de la página siguiente a partir del último

@@ -9,6 +9,13 @@ Every pull request with a user-visible change adds an entry under
 
 ## [Unreleased]
 
+### Fixed
+
+- Dialog sync now lists the archive folder too. Chats the user keeps archived were
+  never registered as peers, so marking them read or sending to them failed with
+  "chat de Telegram desconocido" on every attempt, and the retry after a failed
+  lookup listed the same folder again.
+
 ### Added
 
 - `GetGroupInfo`: report a group's title, about, members with their role
