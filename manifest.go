@@ -30,7 +30,7 @@ func (p *TelegramPlugin) GetManifest(context.Context, *conduitv1.GetManifestRequ
 		LoginFlows:      []conduitv1.LoginFlow{conduitv1.LoginFlow_LOGIN_FLOW_QR},
 		QrInstructions:  "Ajustes → Dispositivos → Vincular desktop",
 		CredentialsHint: "Telegram se vincula escaneando un QR: solo necesitas api_id y api_hash de my.telegram.org. La contraseña de nube solo hace falta si tu cuenta tiene 2FA.",
-		Capabilities:    []string{"reactions", "replies", "polls", "buttons", "edit", "delete", "pin", "read_receipts", "media", "voice", "forum_topics", "group_info"},
+		Capabilities:    []string{"reactions", "replies", "polls", "buttons", "edit", "delete", "pin", "read_receipts", "media", "voice", "forum_topics", "group_info", pluginsdk.CapabilityGroupAdmin, pluginsdk.CapabilityContactDirectory},
 		ProtocolVersion: pluginsdk.ProtocolVersion,
 	}, nil
 }
