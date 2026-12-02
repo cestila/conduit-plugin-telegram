@@ -9,6 +9,13 @@ Every pull request with a user-visible change adds an entry under
 
 ## [Unreleased]
 
+### Fixed
+
+- Dialog sync now lists both archive folders (0, 1 and 2) as well as the main one. Chats the user keeps archived were
+  never registered as peers, so marking them read or sending to them failed with
+  "chat de Telegram desconocido" on every attempt, and the retry after a failed
+  lookup listed the same folder again.
+
 ### Added
 
 - `GetGroupInfo`: report a group's title, about, members with their role
@@ -16,6 +23,14 @@ Every pull request with a user-visible change adds an entry under
   information panel. Covers supergroups (paginated, capped at 2000 members)
   and basic groups; departed members are excluded.
 - Declare the `group_info` capability.
+- `GroupAdmin`: add a member, remove one, promote or demote an admin and leave
+  the group (a supergroup leaves through `channels.leaveChannel`, a basic group
+  through `messages.deleteChatUser`), answering with the refreshed snapshot and
+  reporting a provider refusal as a message instead of an error.
+- `SearchDirectory`: wrap `contacts.search` with a bounded page and cache the
+  users it finds, so an add-member picker can offer provider contacts and invite
+  them by id.
+- Declare the `group_admin` and `contact_directory` capabilities.
 
 
 ## [0.1.5] - 2026-11-27

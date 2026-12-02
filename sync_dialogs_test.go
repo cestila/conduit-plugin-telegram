@@ -274,7 +274,7 @@ func TestSyncDialogsPaginatesBeyondFirstPage(t *testing.T) {
 		},
 	}
 
-	p.syncDialogsAPI(context.Background(), api)
+	p.syncDialogFolder(context.Background(), api, mainFolderID)
 
 	if len(api.dialogReqs) != 2 {
 		t.Fatalf("se esperaban 2 peticiones de diálogos, se obtuvieron %d", len(api.dialogReqs))
@@ -299,7 +299,7 @@ func TestSyncDialogsStopsOnShortPage(t *testing.T) {
 	p := NewTelegramPlugin()
 	api := &fakeDialogsAPI{pages: []tg.MessagesDialogsClass{channelDialogPage(true, 1, 2)}}
 
-	p.syncDialogsAPI(context.Background(), api)
+	p.syncDialogFolder(context.Background(), api, mainFolderID)
 
 	if len(api.dialogReqs) != 1 {
 		t.Fatalf("una página corta debe terminar la paginación, peticiones=%d", len(api.dialogReqs))
@@ -319,9 +319,37 @@ func TestSyncDialogsStopsWithoutProgressAndCapsPages(t *testing.T) {
 	}
 	api := &fakeDialogsAPI{pages: pages}
 
-	p.syncDialogsAPI(context.Background(), api)
+	p.syncDialogFolder(context.Background(), api, mainFolderID)
 
 	if len(api.dialogReqs) != 2 {
 		t.Fatalf("la misma página repetida (sin progreso) debe cortar en la 2ª petición, peticiones=%d", len(api.dialogReqs))
+	}
+}
+
+// Un chat archivado también recibe mensajes y hay que poder operarlo (marcar leído,
+// enviar). Por eso la sincronización lista la carpeta principal y después el Archivo.
+func TestSyncDialogsCoversArchiveFolder(t *testing.T) {
+	p := NewTelegramPlugin()
+	api := &fakeDialogsAPI{pages: []tg.MessagesDialogsClass{
+		channelDialogPage(true, 1, 2),
+		channelDialogPage(true, 3, 4),
+		channelDialogPage(true, 5, 6),
+	}}
+
+	p.syncDialogsAPI(context.Background(), api)
+
+	if len(api.dialogReqs) != 3 {
+		t.Fatalf("se esperaban tres pasadas (principal y las dos de archivo), peticiones=%d", len(api.dialogReqs))
+	}
+	wantFolders := []int{mainFolderID, archiveFolderID, secondArchiveFolderID}
+	for i, want := range wantFolders {
+		if got := api.dialogReqs[i].FolderID; got != want {
+			t.Fatalf("pasada %d: FolderID esperado %d, obtenido %d", i, want, got)
+		}
+	}
+
+	// Un grupo archivado queda registrado como peer y se puede operar.
+	if peer := p.lookupPeer("c3"); peer == nil {
+		t.Fatal("el chat archivado debía quedar registrado como peer")
 	}
 }
