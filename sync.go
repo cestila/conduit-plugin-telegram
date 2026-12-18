@@ -269,6 +269,25 @@ func nextDialogsRequest(dialogs []tg.DialogClass, messages []tg.MessageClass, us
 }
 
 // samePeer compara dos peers de Telegram por tipo e id.
+// peerMessageKey identifica un mensaje de forma única: (peer, id).
+type peerMessageKey struct {
+	peer int64
+	id   int
+}
+
+// messageKeyFor arma la clave de un mensaje a partir de su peer e id.
+func messageKeyFor(peer tg.PeerClass, id int) (peerMessageKey, bool) {
+	switch v := peer.(type) {
+	case *tg.PeerUser:
+		return peerMessageKey{peer: v.UserID, id: id}, true
+	case *tg.PeerChat:
+		return peerMessageKey{peer: v.ChatID, id: id}, true
+	case *tg.PeerChannel:
+		return peerMessageKey{peer: v.ChannelID, id: id}, true
+	}
+	return peerMessageKey{}, false
+}
+
 func samePeer(a, b tg.PeerClass) bool {
 	ra, _, ia := remoteIDForPeer(a)
 	rb, _, ib := remoteIDForPeer(b)
@@ -320,10 +339,13 @@ func (p *TelegramPlugin) publishUnreadDialogs(dialogs []tg.DialogClass, messages
 		return
 	}
 
-	byID := make(map[int]*tg.Message, len(messages))
+	// Los ids de mensaje sólo son únicos dentro de un chat: la clave incluye el peer.
+	byPeerID := make(map[peerMessageKey]*tg.Message, len(messages))
 	for _, mc := range messages {
 		if msg, ok := mc.(*tg.Message); ok && msg != nil {
-			byID[msg.ID] = msg
+			if key, ok := messageKeyFor(msg.PeerID, msg.ID); ok {
+				byPeerID[key] = msg
+			}
 		}
 	}
 
@@ -332,7 +354,11 @@ func (p *TelegramPlugin) publishUnreadDialogs(dialogs []tg.DialogClass, messages
 		if !ok || dialog == nil || dialog.UnreadCount == 0 {
 			continue
 		}
-		msg, ok := byID[dialog.TopMessage]
+		key, ok := messageKeyFor(dialog.Peer, dialog.TopMessage)
+		if !ok {
+			continue
+		}
+		msg, ok := byPeerID[key]
 		if !ok || msg.Out {
 			continue
 		}
@@ -1234,6 +1260,7 @@ func (p *TelegramPlugin) syncHistory(ctx context.Context, client *telegram.Clien
 		return err
 	}
 
+	p.rememberHistoryEntities(res)
 	var messages []tg.MessageClass
 	switch h := res.(type) {
 	case *tg.MessagesMessages:
@@ -1254,4 +1281,57 @@ func (p *TelegramPlugin) syncHistory(ctx context.Context, client *telegram.Clien
 		}
 	}
 	return nil
+}
+
+// rememberHistoryEntities guarda usuarios y chats que acompañan al historial: sin
+// esto los remitentes de mensajes históricos quedan como "u<id>" sin nombre ni peer.
+func (p *TelegramPlugin) rememberHistoryEntities(res tg.MessagesMessagesClass) {
+	entities := &tg.Entities{
+		Users:    map[int64]*tg.User{},
+		Chats:    map[int64]*tg.Chat{},
+		Channels: map[int64]*tg.Channel{},
+	}
+	var users []tg.UserClass
+	var chats []tg.ChatClass
+	switch h := res.(type) {
+	case *tg.MessagesMessages:
+		users, chats = h.Users, h.Chats
+	case *tg.MessagesMessagesSlice:
+		users, chats = h.Users, h.Chats
+	case *tg.MessagesChannelMessages:
+		users, chats = h.Users, h.Chats
+	}
+	for _, u := range users {
+		switch v := u.(type) {
+		case *tg.User:
+			if v != nil {
+				entities.Users[v.ID] = v
+			}
+		case *tg.UserEmpty:
+			if v != nil {
+				entities.Users[v.ID] = &tg.User{ID: v.ID}
+			}
+		}
+	}
+	for _, c := range chats {
+		switch v := c.(type) {
+		case *tg.Chat:
+			if v != nil {
+				entities.Chats[v.ID] = v
+			}
+		case *tg.ChatForbidden:
+			if v != nil {
+				entities.Chats[v.ID] = &tg.Chat{ID: v.ID, Title: v.Title}
+			}
+		case *tg.Channel:
+			if v != nil {
+				entities.Channels[v.ID] = v
+			}
+		case *tg.ChannelForbidden:
+			if v != nil {
+				entities.Channels[v.ID] = &tg.Channel{ID: v.ID, Title: v.Title, AccessHash: v.AccessHash}
+			}
+		}
+	}
+	p.rememberEntities(entities)
 }

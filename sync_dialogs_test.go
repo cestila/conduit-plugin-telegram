@@ -353,3 +353,56 @@ func TestSyncDialogsCoversArchiveFolder(t *testing.T) {
 		t.Fatal("el chat archivado debía quedar registrado como peer")
 	}
 }
+
+// B10: los ids de mensaje sólo son únicos por chat; dos canales con el mismo id
+// no deben pisarse al publicar los no leídos.
+func TestPublishUnreadDialogsDisambiguatesMessageIDsAcrossChats(t *testing.T) {
+	p := NewTelegramPlugin()
+	p.rememberPeer(&peerInfo{
+		remoteID: "c111", kind: kindChannel, id: 111, title: "Canal A",
+		peer: &tg.InputPeerChannel{ChannelID: 111, AccessHash: 1},
+	})
+	p.rememberPeer(&peerInfo{
+		remoteID: "c222", kind: kindChannel, id: 222, title: "Canal B",
+		peer: &tg.InputPeerChannel{ChannelID: 222, AccessHash: 2},
+	})
+
+	msgA := &tg.Message{ID: 100, PeerID: &tg.PeerChannel{ChannelID: 111}, Date: 1_700_000_000, Message: "A"}
+	msgB := &tg.Message{ID: 100, PeerID: &tg.PeerChannel{ChannelID: 222}, Date: 1_700_000_100, Message: "B"}
+	dialogs := []tg.DialogClass{
+		&tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 111}, TopMessage: 100, UnreadCount: 1},
+		&tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 222}, TopMessage: 100, UnreadCount: 1},
+	}
+	messages := []tg.MessageClass{msgA, msgB}
+
+	p.publishUnreadDialogs(dialogs, messages)
+
+	bodies := map[string]string{}
+	for len(p.eventCh) > 0 {
+		ev := <-p.eventCh
+		bodies[ev.ChatJid] = ev.Body
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("se esperaban 2 chats con no leídos, llegaron %v", bodies)
+	}
+	if bodies["c111"] != "A" || bodies["c222"] != "B" {
+		t.Fatalf("cada chat debía recibir su propio mensaje, llegaron %v", bodies)
+	}
+}
+
+// B10: el historial guarda los usuarios y chats que lo acompañan para que los
+// remitentes no queden como "u<id>" sin nombre.
+func TestRememberHistoryEntitiesRegistersChatsAndUsers(t *testing.T) {
+	p := NewTelegramPlugin()
+	p.rememberHistoryEntities(&tg.MessagesChannelMessages{
+		Chats: []tg.ChatClass{&tg.Channel{ID: 555, Title: "Foro", AccessHash: 7}},
+		Users: []tg.UserClass{&tg.User{ID: 42, FirstName: "Ana", AccessHash: 3}},
+	})
+
+	if ch := p.lookupPeer("c555"); ch == nil || ch.title != "Foro" {
+		t.Fatalf("canal no recordado: %+v", ch)
+	}
+	if u := p.lookupPeer("u42"); u == nil || u.title != "Ana" {
+		t.Fatalf("usuario no recordado: %+v", u)
+	}
+}
