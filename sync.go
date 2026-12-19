@@ -869,6 +869,18 @@ func (p *TelegramPlugin) messageEvent(msg *tg.Message, remoteID string, kind pee
 		ChatJid:         targetRemoteID,
 		ContentType:     "text",
 	}
+	if entities, ok := msg.GetEntities(); ok {
+		event.TextEntities = telegramEntitiesToProto(entities, body)
+	}
+	if msg.GroupedID != 0 {
+		event.AlbumId = strconv.FormatInt(msg.GroupedID, 10)
+	}
+	if msg.TTLPeriod > 0 {
+		event.ExpiresAtUnix = int64(msg.Date) + int64(msg.TTLPeriod)
+	}
+	if media.hasSpoiler {
+		event.HasSpoiler = true
+	}
 
 	if pollProto != nil {
 		event.ContentType = "poll"
@@ -904,12 +916,21 @@ func (p *TelegramPlugin) messageEvent(msg *tg.Message, remoteID string, kind pee
 		event.Attachments = []*conduitv1.ProtoAttachment{
 			// No se descarga al recibir: el archivo se baja a demanda con remote_ref.
 			{
-				Id:             fmt.Sprintf("att-%d", msg.ID),
-				FileName:       media.fileName,
-				MimeType:       media.mimeType,
-				FileSize:       media.size,
-				DownloadStatus: downloadStatusRemoteOnly,
-				RemoteRef:      encodeMediaRef(remoteID, msg.ID),
+				Id:              fmt.Sprintf("att-%d", msg.ID),
+				FileName:        media.fileName,
+				MimeType:        media.mimeType,
+				FileSize:        media.size,
+				DownloadStatus:  downloadStatusRemoteOnly,
+				RemoteRef:       encodeMediaRef(remoteID, msg.ID),
+				Width:           int32(media.width),
+				Height:          int32(media.height),
+				DurationSeconds: int32(media.durationSeconds),
+				Waveform:        intsToInt32(media.waveform),
+				IsVoice:         media.isVoice,
+				IsAnimated:      media.isAnimated,
+				HasSpoiler:      media.hasSpoiler,
+				AlbumId:         event.GetAlbumId(),
+				ExpiresAtUnix:   event.GetExpiresAtUnix(),
 			},
 		}
 	}
@@ -1029,10 +1050,14 @@ func inputReplyTo(topicID, replyToMsgID int) tg.InputReplyToClass {
 func (p *TelegramPlugin) sendMessage(ctx context.Context, client *telegram.Client, peer *peerInfo, body string, replyToMsgID int) (string, error) {
 	randomID := rand.Int63()
 
+	plainText, entities := parseMarkdownEntities(body)
 	req := &tg.MessagesSendMessageRequest{
 		Peer:     peer.peer,
-		Message:  body,
+		Message:  plainText,
 		RandomID: randomID,
+	}
+	if len(entities) > 0 {
+		req.Entities = entities
 	}
 	if replyTo := inputReplyTo(peer.topicID, replyToMsgID); replyTo != nil {
 		req.ReplyTo = replyTo
