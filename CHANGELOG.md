@@ -11,6 +11,13 @@ Every pull request with a user-visible change adds an entry under
 
 ### Added
 
+- Chat organization: archive (`folders.editPeerFolders`), pin, mute, mark
+  unread, delete/clear history, disappearing TTL, Telegram folders
+  (`DialogFilters` with a JSON filter) and cached group/channel avatars emitted
+  on contact sync.
+
+### Added
+
 - Messaging parity: native `ForwardMessage`, `SendChatAction` (typing), cloud
   drafts (`SaveDraft`/`ClearDraft`), outbox read receipts, live pin updates,
   incoming typing/presence events, custom emoji reactions and cached user

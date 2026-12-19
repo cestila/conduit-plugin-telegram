@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gotd/td/tg"
@@ -78,6 +79,63 @@ func (p *TelegramPlugin) resolveUserAvatarURL(ctx context.Context, api *tg.Clien
 		ThumbSize:     bestType,
 	}
 	if _, err := downloadToFile(callCtx, api, loc, dir, target); err != nil {
+		return ""
+	}
+	return target
+}
+
+// chatAvatarFile es la ruta local de la foto de un grupo o canal.
+func chatAvatarFile(remoteID string) string {
+	safe := strings.NewReplacer(":", "_", "/", "_", "@", "_").Replace(remoteID)
+	return filepath.Join(telegramAvatarDir(), "chat_"+safe+".jpg")
+}
+
+// resolveChatAvatarURL descarga y cachea la foto de un grupo o canal. Usa
+// channels.getFullChannel / messages.getFullChat para obtener el PhotoID y
+// upload.getFile vía InputPeerPhotoFileLocation (Big: true).
+func (p *TelegramPlugin) resolveChatAvatarURL(ctx context.Context, api *tg.Client, info *peerInfo) string {
+	if info == nil || info.peer == nil || info.remoteID == "" {
+		return ""
+	}
+	target := chatAvatarFile(info.remoteID)
+	if st, err := os.Stat(target); err == nil && st.Size() > 0 {
+		return target
+	}
+	if api == nil {
+		return ""
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var photoID int64
+	switch peer := info.peer.(type) {
+	case *tg.InputPeerChannel:
+		res, err := api.ChannelsGetFullChannel(callCtx, &tg.InputChannel{ChannelID: peer.ChannelID, AccessHash: peer.AccessHash})
+		if err != nil || res == nil {
+			return ""
+		}
+		if cf, ok := res.FullChat.(*tg.ChannelFull); ok && cf != nil {
+			if photo, ok := cf.GetChatPhoto().(*tg.Photo); ok && photo != nil {
+				photoID = photo.ID
+			}
+		}
+	case *tg.InputPeerChat:
+		res, err := api.MessagesGetFullChat(callCtx, peer.ChatID)
+		if err != nil || res == nil {
+			return ""
+		}
+		if cf, ok := res.FullChat.(*tg.ChatFull); ok && cf != nil {
+			if ph, ok := cf.GetChatPhoto(); ok {
+				if photo, ok := ph.(*tg.Photo); ok && photo != nil {
+					photoID = photo.ID
+				}
+			}
+		}
+	}
+	if photoID == 0 {
+		return ""
+	}
+	loc := &tg.InputPeerPhotoFileLocation{Peer: info.peer, PhotoID: photoID, Big: true}
+	if _, err := downloadToFile(callCtx, api, loc, telegramAvatarDir(), target); err != nil {
 		return ""
 	}
 	return target
