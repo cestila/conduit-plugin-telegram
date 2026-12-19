@@ -747,6 +747,9 @@ func (p *TelegramPlugin) messageEvent(msg *tg.Message, remoteID string, kind pee
 	var pollProto *conduitv1.ProtoPoll
 	if pollMedia, ok := msg.Media.(*tg.MessageMediaPoll); ok && pollMedia != nil {
 		pollProto = parseTelegramPoll(pollMedia)
+		if pollProto != nil {
+			p.cachePoll(strconv.Itoa(msg.ID), pollProto)
+		}
 		if strings.TrimSpace(body) == "" && pollProto != nil {
 			body = pollProto.Question
 		}
@@ -1087,16 +1090,25 @@ func parseTelegramPoll(m *tg.MessageMediaPoll) *conduitv1.ProtoPoll {
 			Text:      ans.Text.Text,
 			VoteCount: voteCount,
 			Chosen:    chosen,
+			RawId:     ans.Option,
 		})
 	}
 
 	return &conduitv1.ProtoPoll{
-		Question:        poll.Question.Text,
-		Options:         options,
-		SelectableCount: selectableCount,
-		IsClosed:        poll.Closed,
-		TotalVotes:      int32(results.TotalVoters),
-		IsQuiz:          poll.Quiz,
+		Question:              poll.Question.Text,
+		Options:               options,
+		SelectableCount:       selectableCount,
+		IsClosed:              poll.Closed,
+		TotalVotes:            int32(results.TotalVoters),
+		IsQuiz:                poll.Quiz,
+		PollId:                strconv.FormatInt(poll.ID, 10),
+		IsAnonymous:           !poll.PublicVoters,
+		AllowMultiple:         poll.MultipleChoice,
+		AllowRetract:          !poll.RevotingDisabled,
+		HideResultsUntilClose: poll.HideResultsUntilClose,
+		ShuffleOptions:        poll.ShuffleAnswers,
+		CloseAtUnix:           int64(poll.CloseDate),
+		CreatorIsMe:           poll.Creator,
 	}
 }
 
@@ -1105,15 +1117,63 @@ func (p *TelegramPlugin) handlePollUpdate(u *tg.UpdateMessagePoll) {
 	if u == nil {
 		return
 	}
+	pollID := strconv.FormatInt(u.PollID, 10)
 	msgID := strconv.Itoa(u.MsgID)
 	if u.MsgID == 0 {
-		msgID = strconv.FormatInt(u.PollID, 10)
+		msgID = pollID
 	}
-	p.emit(&conduitv1.PluginEvent{
+	hasPoll := u.Poll.ID != 0
+	var poll *conduitv1.ProtoPoll
+	if hasPoll {
+		poll = parseTelegramPoll(&tg.MessageMediaPoll{Poll: u.Poll, Results: u.Results})
+	} else if cached := p.lookupPoll(msgID, pollID); cached != nil {
+		// Telegram omite u.Poll en algunas actualizaciones: se completa con la caché
+		// (pregunta y opciones) y sólo se actualizan los resultados.
+		poll = clonePoll(cached)
+	}
+	if poll == nil {
+		return
+	}
+	if poll.PollId == "" {
+		poll.PollId = pollID
+	}
+	// Aplicar resultados sobre las opciones conocidas.
+	if hasPoll {
+		poll.IsClosed = u.Poll.Closed
+	}
+	resMap := make(map[string]tg.PollAnswerVoters, len(u.Results.Results))
+	for _, r := range u.Results.Results {
+		resMap[string(r.Option)] = r
+	}
+	total := int32(0)
+	for _, opt := range poll.Options {
+		raw := string(opt.GetRawId())
+		if raw == "" {
+			raw = opt.GetId()
+		}
+		if r, ok := resMap[raw]; ok {
+			opt.VoteCount = int32(r.Voters)
+			opt.Chosen = r.Chosen
+		}
+		total += opt.VoteCount
+	}
+	poll.TotalVotes = int32(u.Results.TotalVoters)
+	if poll.TotalVotes == 0 {
+		poll.TotalVotes = total
+	}
+	p.cachePoll(msgID, poll)
+	event := &conduitv1.PluginEvent{
 		EventType:       "message.poll_update",
 		RemoteMessageId: msgID,
-		Poll:            parseTelegramPoll(&tg.MessageMediaPoll{Poll: u.Poll, Results: u.Results}),
-	})
+		Poll:            poll,
+	}
+	if u.Peer != nil {
+		if remoteID, _, _ := remoteIDForPeer(u.Peer); remoteID != "" {
+			event.ChatJid = remoteID
+			event.RemoteSenderId = remoteID
+		}
+	}
+	p.emit(event)
 }
 
 // handleEditMessage procesa un mensaje editado en Telegram y lo emite como message.edited.

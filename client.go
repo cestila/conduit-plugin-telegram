@@ -321,6 +321,9 @@ func (p *TelegramPlugin) authenticate(ctx context.Context, client *telegram.Clie
 	p.pairing = false
 	p.mu.Unlock()
 
+	// Restaurar la caché persistente PollID → Poll antes de procesar updates.
+	p.loadPollStore()
+
 	p.emit(&conduitv1.PluginEvent{
 		EventType:       "channel.ready",
 		RemoteMessageId: "connected",
