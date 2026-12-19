@@ -14,6 +14,7 @@ import (
 	"github.com/gotd/td/tg"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // pollStorePath es el archivo donde se persiste PollID → Poll de la cuenta:
