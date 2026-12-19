@@ -292,9 +292,17 @@ func (p *TelegramPlugin) UpdateFolder(ctx context.Context, req *conduitv1.Plugin
 	}
 	out := folder
 	if !req.GetDelete() {
-		updated := *folder
-		updated.RemoteId = strconv.Itoa(id)
-		out = &updated
+		// Copia campo a campo: los mensajes protobuf contienen un mutex que vet
+		// rechaza al copiarse por valor (copylocks).
+		out = &conduitv1.Folder{
+			Id:         folder.GetId(),
+			Provider:   folder.GetProvider(),
+			AccountId:  folder.GetAccountId(),
+			RemoteId:   strconv.Itoa(id),
+			Title:      folder.GetTitle(),
+			Position:   folder.GetPosition(),
+			FilterJson: folder.GetFilterJson(),
+		}
 	}
 	return &conduitv1.PluginUpdateFolderResponse{Success: true, Folder: out}, nil
 }
