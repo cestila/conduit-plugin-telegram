@@ -461,8 +461,22 @@ func (p *TelegramPlugin) SyncContacts(ctx context.Context, req *conduitv1.SyncCo
 		}
 	}
 
+	contacts := p.cachedUserContacts(accountID)
+	if client != nil && connected {
+		api := client.API()
+		for _, c := range contacts {
+			if c == nil {
+				continue
+			}
+			if info := p.lookupPeer(c.RemoteId); info != nil {
+				if input, ok := info.peer.(*tg.InputPeerUser); ok && input != nil {
+					c.AvatarUrl = p.resolveUserAvatarURL(ctx, api, input.UserID, input.AccessHash)
+				}
+			}
+		}
+	}
 	return &conduitv1.PluginSyncContactsResponse{
-		Contacts: p.cachedUserContacts(accountID),
+		Contacts: contacts,
 	}, nil
 }
 
