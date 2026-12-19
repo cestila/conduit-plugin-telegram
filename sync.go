@@ -1048,8 +1048,15 @@ func (p *TelegramPlugin) handleReactionUpdate(ur *tg.UpdateMessageReactions) {
 }
 
 func reactionToEmoji(rc tg.ReactionClass) string {
-	if emoji, ok := rc.(*tg.ReactionEmoji); ok && emoji != nil {
-		return emoji.Emoticon
+	switch r := rc.(type) {
+	case *tg.ReactionEmoji:
+		if r != nil {
+			return r.Emoticon
+		}
+	case *tg.ReactionCustomEmoji:
+		if r != nil && r.DocumentID != 0 {
+			return "custom:" + strconv.FormatInt(r.DocumentID, 10)
+		}
 	}
 	return ""
 }

@@ -216,7 +216,13 @@ func (p *TelegramPlugin) SendReaction(ctx context.Context, req *conduitv1.Plugin
 
 	var reactions []tg.ReactionClass
 	if emoji := strings.TrimSpace(req.GetEmoji()); emoji != "" {
-		reactions = append(reactions, &tg.ReactionEmoji{Emoticon: emoji})
+		if strings.HasPrefix(emoji, "custom:") {
+			if docID, convErr := strconv.ParseInt(strings.TrimPrefix(emoji, "custom:"), 10, 64); convErr == nil && docID != 0 {
+				reactions = append(reactions, &tg.ReactionCustomEmoji{DocumentID: docID})
+			}
+		} else {
+			reactions = append(reactions, &tg.ReactionEmoji{Emoticon: emoji})
+		}
 	}
 
 	_, err = client.API().MessagesSendReaction(ctx, &tg.MessagesSendReactionRequest{
