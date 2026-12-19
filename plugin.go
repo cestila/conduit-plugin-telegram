@@ -182,6 +182,11 @@ func (p *TelegramPlugin) StreamIncomingEvents(req *conduitv1.PluginStreamRequest
 		case <-stream.Context().Done():
 			return nil
 		case event := <-p.eventCh:
+			if event.AccountId == "" {
+				p.mu.RLock()
+				event.AccountId = p.accountID
+				p.mu.RUnlock()
+			}
 			if err := stream.Send(event); err != nil {
 				return err
 			}
