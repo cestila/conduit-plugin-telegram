@@ -461,8 +461,22 @@ func (p *TelegramPlugin) SyncContacts(ctx context.Context, req *conduitv1.SyncCo
 		}
 	}
 
+	contacts := p.cachedUserContacts(accountID)
+	if client != nil && connected {
+		api := client.API()
+		for _, c := range contacts {
+			if c == nil {
+				continue
+			}
+			if info := p.lookupPeer(c.RemoteId); info != nil {
+				if input, ok := info.peer.(*tg.InputPeerUser); ok && input != nil {
+					c.AvatarUrl = p.resolveUserAvatarURL(ctx, api, input.UserID, input.AccessHash)
+				}
+			}
+		}
+	}
 	return &conduitv1.PluginSyncContactsResponse{
-		Contacts: p.cachedUserContacts(accountID),
+		Contacts: contacts,
 	}, nil
 }
 
@@ -1048,8 +1062,15 @@ func (p *TelegramPlugin) handleReactionUpdate(ur *tg.UpdateMessageReactions) {
 }
 
 func reactionToEmoji(rc tg.ReactionClass) string {
-	if emoji, ok := rc.(*tg.ReactionEmoji); ok && emoji != nil {
-		return emoji.Emoticon
+	switch r := rc.(type) {
+	case *tg.ReactionEmoji:
+		if r != nil {
+			return r.Emoticon
+		}
+	case *tg.ReactionCustomEmoji:
+		if r != nil && r.DocumentID != 0 {
+			return "custom:" + strconv.FormatInt(r.DocumentID, 10)
+		}
 	}
 	return ""
 }

@@ -100,3 +100,16 @@ func TestManifestDeclaresPollCreateCapability(t *testing.T) {
 	}
 	t.Fatalf("falta %s: %v", pluginsdk.CapabilityPollCreate, manifest.GetCapabilities())
 }
+
+// S5: los emojis personalizados de Telegram se mapean con prefijo custom:<docID>.
+func TestReactionToEmojiCustomEmoji(t *testing.T) {
+	if got := reactionToEmoji(&tg.ReactionCustomEmoji{DocumentID: 12345}); got != "custom:12345" {
+		t.Fatalf("emoji custom = %q, se esperaba custom:12345", got)
+	}
+	if got := reactionToEmoji(&tg.ReactionEmoji{Emoticon: "👍"}); got != "👍" {
+		t.Fatalf("emoji estándar = %q", got)
+	}
+	if got := reactionToEmoji(nil); got != "" {
+		t.Fatalf("nil = %q", got)
+	}
+}

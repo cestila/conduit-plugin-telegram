@@ -149,6 +149,41 @@ func (p *TelegramPlugin) run(ctx context.Context) {
 			p.handleChannelUpdate(u.ChannelID)
 			return nil
 		})
+		// Recibos salientes: el contacto leyó nuestros mensajes.
+		dispatcher.OnReadHistoryOutbox(func(ctx context.Context, e tg.Entities, u *tg.UpdateReadHistoryOutbox) error {
+			p.handleReadOutbox(u.Peer, u.MaxID)
+			return nil
+		})
+		dispatcher.OnReadChannelOutbox(func(ctx context.Context, e tg.Entities, u *tg.UpdateReadChannelOutbox) error {
+			p.handleReadOutbox(&tg.PeerChannel{ChannelID: u.ChannelID}, u.MaxID)
+			return nil
+		})
+		// Pins en vivo.
+		dispatcher.OnPinnedMessages(func(ctx context.Context, e tg.Entities, u *tg.UpdatePinnedMessages) error {
+			p.handlePinnedMessages(u.Peer, u.Messages, u.Pinned)
+			return nil
+		})
+		dispatcher.OnPinnedChannelMessages(func(ctx context.Context, e tg.Entities, u *tg.UpdatePinnedChannelMessages) error {
+			p.handlePinnedMessages(&tg.PeerChannel{ChannelID: u.ChannelID}, u.Messages, u.Pinned)
+			return nil
+		})
+		// Typing entrante y presencia.
+		dispatcher.OnUserTyping(func(ctx context.Context, e tg.Entities, u *tg.UpdateUserTyping) error {
+			p.handleTyping(userRemoteID(u.UserID), u.Action)
+			return nil
+		})
+		dispatcher.OnChatUserTyping(func(ctx context.Context, e tg.Entities, u *tg.UpdateChatUserTyping) error {
+			p.handleTyping(groupRemoteID(u.ChatID), u.Action)
+			return nil
+		})
+		dispatcher.OnChannelUserTyping(func(ctx context.Context, e tg.Entities, u *tg.UpdateChannelUserTyping) error {
+			p.handleTyping(channelRemoteID(u.ChannelID), u.Action)
+			return nil
+		})
+		dispatcher.OnUserStatus(func(ctx context.Context, e tg.Entities, u *tg.UpdateUserStatus) error {
+			p.handleUserStatus(u.UserID, u.Status)
+			return nil
+		})
 
 		// updates.Manager ordena los updates y recupera los huecos (UpdatesTooLong)
 		// con updates.getDifference / getChannelDifference.

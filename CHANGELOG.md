@@ -11,6 +11,13 @@ Every pull request with a user-visible change adds an entry under
 
 ### Added
 
+- Messaging parity: native `ForwardMessage`, `SendChatAction` (typing), cloud
+  drafts (`SaveDraft`/`ClearDraft`), outbox read receipts, live pin updates,
+  incoming typing/presence events, custom emoji reactions and cached user
+  avatars. Events carry the `account_id` of the account.
+
+### Added
+
 - `SendPoll` (inputMediaPoll via messages.sendMedia, quiz answers, explanation
   and close timer), `ClosePoll` (editMessage), `GetPollVoters`
   (messages.getPollVotes) and a persistent `PollID → Poll` cache. Votes use the
