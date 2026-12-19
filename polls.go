@@ -374,7 +374,6 @@ func clonePoll(poll *conduitv1.ProtoPoll) *conduitv1.ProtoPoll {
 	if poll == nil {
 		return nil
 	}
-	clone := *poll
-	clone.Options = append([]*conduitv1.ProtoPollOption(nil), poll.Options...)
-	return &clone
+	clone := proto.Clone(poll).(*conduitv1.ProtoPoll)
+	return clone
 }
