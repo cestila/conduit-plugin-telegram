@@ -37,6 +37,9 @@ type TelegramPlugin struct {
 	topicSync      *forumResyncer
 	// deletedTopics recuerda los temas borrados para no volver a sintetizar su peer.
 	deletedTopics map[string]struct{}
+	// pollCache guarda PollID → Poll (claves "msg:<id>" y "poll:<id>") para no
+	// corromper encuestas cuando Telegram omite u.Poll.
+	pollCache map[string]*conduitv1.ProtoPoll
 }
 
 // NewTelegramPlugin inicializa el plugin de Telegram.
@@ -45,6 +48,7 @@ func NewTelegramPlugin() *TelegramPlugin {
 		peers:         make(map[string]*peerInfo),
 		peersByID:     make(map[string]*peerInfo),
 		deletedTopics: make(map[string]struct{}),
+		pollCache:     make(map[string]*conduitv1.ProtoPoll),
 		eventCh:       make(chan *conduitv1.PluginEvent, 512),
 	}
 }
@@ -245,10 +249,7 @@ func (p *TelegramPlugin) SendVote(ctx context.Context, req *conduitv1.PluginVote
 		return nil, status.Errorf(codes.InvalidArgument, "remote_message_id inválido: %s", req.GetRemoteMessageId())
 	}
 
-	var optionsBytes [][]byte
-	for _, sel := range req.GetSelectedOptions() {
-		optionsBytes = append(optionsBytes, []byte(sel))
-	}
+	optionsBytes := p.pollOptionBytes(req.GetRemoteMessageId(), req.GetSelectedOptions())
 
 	_, err = client.API().MessagesSendVote(ctx, &tg.MessagesSendVoteRequest{
 		Peer:    peer.peer,
