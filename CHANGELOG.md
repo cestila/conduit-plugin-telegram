@@ -9,6 +9,19 @@ Every pull request with a user-visible change adds an entry under
 
 ## [Unreleased]
 
+### Fixed
+
+- `DeleteMessage` uses `channels.deleteMessages` for channels, supergroups and
+  forums instead of always `messages.deleteMessages`, so deleting still works
+  there.
+- `ClickButton` on quick reply keyboard buttons sends the button text as a
+  message instead of asking for a callback answer.
+- History sync registers the users and chats that come with the messages, and
+  unread dialogs from different chats no longer collide on message ids.
+- Updates go through `updates.Manager` (recovering `UpdatesTooLong` gaps) and
+  the client reconnects with backoff after transient errors while permanent
+  session errors stop immediately.
+
 ## [0.1.6] - 2026-12-02
 
 ### Fixed

@@ -15,6 +15,7 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth/qrlogin"
+	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
@@ -77,6 +78,9 @@ func sanitizeAccountName(raw string) string {
 }
 
 // run mantiene vivo el cliente MTProto hasta que se cancele el contexto.
+// Si la sesión se cae por un error transitorio, reintenta con backoff; los
+// errores permanentes de autenticación (sesión revocada, cuenta desactivada,
+// 2FA faltante) se informan y no se reintentan.
 func (p *TelegramPlugin) run(ctx context.Context) {
 	defer func() {
 		p.mu.Lock()
@@ -87,83 +91,143 @@ func (p *TelegramPlugin) run(ctx context.Context) {
 		p.mu.Unlock()
 	}()
 
-	dispatcher := tg.NewUpdateDispatcher()
-	loggedIn := qrlogin.OnLoginToken(dispatcher)
-	dispatcher.OnNewMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
-		p.handleMessage(&e, u.Message)
-		return nil
-	})
-	dispatcher.OnNewChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
-		p.handleMessage(&e, u.Message)
-		return nil
-	})
-	dispatcher.OnMessageReactions(func(ctx context.Context, e tg.Entities, u *tg.UpdateMessageReactions) error {
-		p.handleReactionUpdate(u)
-		return nil
-	})
-	dispatcher.OnMessagePoll(func(ctx context.Context, e tg.Entities, u *tg.UpdateMessagePoll) error {
-		p.handlePollUpdate(u)
-		return nil
-	})
-	dispatcher.OnEditMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateEditMessage) error {
-		p.handleEditMessage(&e, u.Message)
-		return nil
-	})
-	dispatcher.OnEditChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateEditChannelMessage) error {
-		p.handleEditMessage(&e, u.Message)
-		return nil
-	})
-	dispatcher.OnDeleteMessages(func(ctx context.Context, e tg.Entities, u *tg.UpdateDeleteMessages) error {
-		p.handleDeleteMessages(u.Messages)
-		return nil
-	})
-	dispatcher.OnDeleteChannelMessages(func(ctx context.Context, e tg.Entities, u *tg.UpdateDeleteChannelMessages) error {
-		p.handleDeleteChannelMessages(u.ChannelID, u.Messages)
-		return nil
-	})
-	dispatcher.OnReadHistoryInbox(func(ctx context.Context, e tg.Entities, u *tg.UpdateReadHistoryInbox) error {
-		p.handleReadHistoryInbox(u)
-		return nil
-	})
-	dispatcher.OnReadChannelInbox(func(ctx context.Context, e tg.Entities, u *tg.UpdateReadChannelInbox) error {
-		p.handleReadChannelInbox(u)
-		return nil
-	})
-	// Los temas de un foro cambian sin mensajes: estos updates disparan un resync del foro.
-	dispatcher.OnChannel(func(ctx context.Context, e tg.Entities, u *tg.UpdateChannel) error {
-		p.handleChannelUpdate(u.ChannelID)
-		return nil
-	})
+	const (
+		initialBackoff = 5 * time.Second
+		maxBackoff     = time.Minute
+	)
+	backoff := initialBackoff
 
-	client := telegram.NewClient(p.apiID, p.apiHash, telegram.Options{
-		SessionStorage: &session.FileStorage{Path: p.sessionPath()},
-		UpdateHandler:  topicUpdateHandler{UpdateDispatcher: dispatcher, plugin: p},
-		Device: telegram.DeviceConfig{
-			DeviceModel:    "ConduitOmniChat",
-			SystemVersion:  "Linux",
-			AppVersion:     "0.1.0",
-			SystemLangCode: "en",
-			LangCode:       "en",
-		},
-	})
+	for {
+		if ctx.Err() != nil {
+			return
+		}
 
-	p.mu.Lock()
-	p.client = client
-	p.mu.Unlock()
+		dispatcher := tg.NewUpdateDispatcher()
+		loggedIn := qrlogin.OnLoginToken(dispatcher)
+		dispatcher.OnNewMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
+			p.handleMessage(&e, u.Message)
+			return nil
+		})
+		dispatcher.OnNewChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
+			p.handleMessage(&e, u.Message)
+			return nil
+		})
+		dispatcher.OnMessageReactions(func(ctx context.Context, e tg.Entities, u *tg.UpdateMessageReactions) error {
+			p.handleReactionUpdate(u)
+			return nil
+		})
+		dispatcher.OnMessagePoll(func(ctx context.Context, e tg.Entities, u *tg.UpdateMessagePoll) error {
+			p.handlePollUpdate(u)
+			return nil
+		})
+		dispatcher.OnEditMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateEditMessage) error {
+			p.handleEditMessage(&e, u.Message)
+			return nil
+		})
+		dispatcher.OnEditChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateEditChannelMessage) error {
+			p.handleEditMessage(&e, u.Message)
+			return nil
+		})
+		dispatcher.OnDeleteMessages(func(ctx context.Context, e tg.Entities, u *tg.UpdateDeleteMessages) error {
+			p.handleDeleteMessages(u.Messages)
+			return nil
+		})
+		dispatcher.OnDeleteChannelMessages(func(ctx context.Context, e tg.Entities, u *tg.UpdateDeleteChannelMessages) error {
+			p.handleDeleteChannelMessages(u.ChannelID, u.Messages)
+			return nil
+		})
+		dispatcher.OnReadHistoryInbox(func(ctx context.Context, e tg.Entities, u *tg.UpdateReadHistoryInbox) error {
+			p.handleReadHistoryInbox(u)
+			return nil
+		})
+		dispatcher.OnReadChannelInbox(func(ctx context.Context, e tg.Entities, u *tg.UpdateReadChannelInbox) error {
+			p.handleReadChannelInbox(u)
+			return nil
+		})
+		// Los temas de un foro cambian sin mensajes: estos updates disparan un resync del foro.
+		dispatcher.OnChannel(func(ctx context.Context, e tg.Entities, u *tg.UpdateChannel) error {
+			p.handleChannelUpdate(u.ChannelID)
+			return nil
+		})
 
-	err := client.Run(ctx, func(ctx context.Context) error {
-		return p.authenticate(ctx, client, loggedIn)
-	})
-	if err != nil && ctx.Err() == nil {
-		log.Printf("❌ sesión de Telegram terminada: %v", err)
-		p.emitAuthError(err)
-		p.eventCh <- &conduitv1.PluginEvent{
-			EventType:      "channel.disconnected",
-			RemoteSenderId: "telegram-system",
-			Body:           err.Error(),
-			SentAtUnix:     time.Now().Unix(),
+		// updates.Manager ordena los updates y recupera los huecos (UpdatesTooLong)
+		// con updates.getDifference / getChannelDifference.
+		updateManager := updates.New(updates.Config{
+			Handler: topicUpdateHandler{UpdateDispatcher: dispatcher, plugin: p},
+		})
+
+		client := telegram.NewClient(p.apiID, p.apiHash, telegram.Options{
+			SessionStorage: &session.FileStorage{Path: p.sessionPath()},
+			UpdateHandler:  updateManager,
+			Device: telegram.DeviceConfig{
+				DeviceModel:    "ConduitOmniChat",
+				SystemVersion:  "Linux",
+				AppVersion:     "0.1.0",
+				SystemLangCode: "en",
+				LangCode:       "en",
+			},
+		})
+
+		p.mu.Lock()
+		p.client = client
+		p.mu.Unlock()
+
+		err := client.Run(ctx, func(ctx context.Context) error {
+			return p.authenticate(ctx, client, loggedIn, updateManager)
+		})
+		if ctx.Err() != nil {
+			return
+		}
+
+		if err != nil {
+			log.Printf("❌ sesión de Telegram terminada: %v", err)
+			p.emitAuthError(err)
+			p.eventCh <- &conduitv1.PluginEvent{
+				EventType:      "channel.disconnected",
+				RemoteSenderId: "telegram-system",
+				Body:           err.Error(),
+				SentAtUnix:     time.Now().Unix(),
+			}
+			if isPermanentSessionError(err) {
+				return
+			}
+			log.Printf("🔄 reconectando Telegram en %s", backoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < maxBackoff {
+				backoff *= 2
+				if backoff > maxBackoff {
+					backoff = maxBackoff
+				}
+			}
+			continue
+		}
+		return
+	}
+}
+
+// isPermanentSessionError indica si reintentar la sesión no tiene sentido: hace
+// falta que el usuario re-autentique o corrija credenciales.
+func isPermanentSessionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errPasswordNeeded) {
+		return true
+	}
+	for _, code := range []string{
+		"AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "AUTH_KEY_DUPLICATED",
+		"SESSION_REVOKED", "SESSION_EXPIRED", "USER_DEACTIVATED", "USER_DEACTIVATED_BAN",
+		"USER_BANNED_IN_CHANNEL",
+	} {
+		if tgerr.Is(err, code) {
+			return true
 		}
 	}
+	return false
 }
 
 // topicUpdateHandler intercepta los updates de temas fijados antes de delegar en el
@@ -234,7 +298,7 @@ func pinnedTopicPeer(u tg.UpdateClass) (tg.PeerClass, bool) {
 }
 
 // authenticate espera a que la cuenta esté autorizada y luego sincroniza.
-func (p *TelegramPlugin) authenticate(ctx context.Context, client *telegram.Client, loggedIn qrlogin.LoggedIn) error {
+func (p *TelegramPlugin) authenticate(ctx context.Context, client *telegram.Client, loggedIn qrlogin.LoggedIn, updateManager *updates.Manager) error {
 	authStatus, err := client.Auth().Status(ctx)
 	if err != nil {
 		return fmt.Errorf("consultando el estado de la sesión: %w", err)
@@ -264,6 +328,20 @@ func (p *TelegramPlugin) authenticate(ctx context.Context, client *telegram.Clie
 		Body:            "Sesión de Telegram conectada",
 		SentAtUnix:      time.Now().Unix(),
 	})
+
+	// El manager de updates arranca tras el login: recupera huecos (UpdatesTooLong)
+	// y entrega los updates ordenados al dispatcher.
+	if updateManager != nil {
+		if self, selfErr := client.Self(ctx); selfErr == nil && self != nil {
+			go func() {
+				if runErr := updateManager.Run(ctx, client.API(), self.ID, updates.AuthOptions{}); runErr != nil && ctx.Err() == nil {
+					log.Printf("⚠️ gestor de updates de Telegram terminó: %v", runErr)
+				}
+			}()
+		} else if selfErr != nil {
+			log.Printf("⚠️ no se pudo leer el usuario propio para el gestor de updates: %v", selfErr)
+		}
+	}
 
 	p.syncDialogs(ctx, client)
 	// Resync continuo de temas: updates de foro (con debounce) y barrido periódico.

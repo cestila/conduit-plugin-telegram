@@ -285,11 +285,7 @@ func (p *TelegramPlugin) ClickButton(ctx context.Context, req *conduitv1.PluginC
 		return nil, status.Errorf(codes.InvalidArgument, "remote_message_id inválido: %s", req.GetRemoteMessageId())
 	}
 
-	res, err := client.API().MessagesGetBotCallbackAnswer(ctx, &tg.MessagesGetBotCallbackAnswerRequest{
-		Peer:  peer.peer,
-		MsgID: msgID,
-		Data:  []byte(req.ButtonId),
-	})
+	res, err := clickButtonWithAPI(ctx, client.API(), peer, msgID, req.GetButtonId(), req.GetButtonText())
 	if err != nil {
 		return &conduitv1.PluginClickButtonResponse{
 			Success:      false,
@@ -352,10 +348,8 @@ func (p *TelegramPlugin) DeleteMessage(ctx context.Context, req *conduitv1.Plugi
 		return nil, status.Errorf(codes.InvalidArgument, "remote_message_id inválido: %s", req.GetRemoteMessageId())
 	}
 
-	_, err = client.API().MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{
-		ID:     []int{msgID},
-		Revoke: true,
-	})
+	peer := p.lookupPeer(req.GetRemoteChatId())
+	err = deleteMessageWithAPI(ctx, client.API(), peer, msgID)
 	if err != nil {
 		return &conduitv1.PluginDeleteMessageResponse{
 			Success:      false,
