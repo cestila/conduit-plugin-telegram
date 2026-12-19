@@ -486,13 +486,18 @@ func (p *TelegramPlugin) applyChats(ctx context.Context, api dialogsAPI, chats [
 		switch chat := cc.(type) {
 		case *tg.Chat:
 			remoteID := groupRemoteID(chat.ID)
-			p.rememberPeer(&peerInfo{
+			groupInfo := &peerInfo{
 				remoteID: remoteID,
 				kind:     kindGroup,
 				id:       chat.ID,
 				title:    chat.Title,
 				peer:     &tg.InputPeerChat{ChatID: chat.ID},
-			})
+			}
+			p.rememberPeer(groupInfo)
+			groupAvatar := ""
+			if client := p.currentClient(); client != nil {
+				groupAvatar = p.resolveChatAvatarURL(ctx, client.API(), groupInfo)
+			}
 
 			p.emit(&conduitv1.PluginEvent{
 				EventType:       "contact.sync",
@@ -503,13 +508,14 @@ func (p *TelegramPlugin) applyChats(ctx context.Context, api dialogsAPI, chats [
 				ChannelType:     "group",
 				ChannelName:     chat.Title,
 				RemoteMessageId: "group-" + remoteID,
+				AvatarUrl:       groupAvatar,
 			})
 
 		case *tg.Channel:
 			remoteID := channelRemoteID(chat.ID)
 			channelType := channelTypeFor(chat)
 
-			p.rememberPeer(&peerInfo{
+			channelInfo := &peerInfo{
 				remoteID:    remoteID,
 				kind:        kindChannel,
 				id:          chat.ID,
@@ -517,7 +523,12 @@ func (p *TelegramPlugin) applyChats(ctx context.Context, api dialogsAPI, chats [
 				username:    chat.Username,
 				channelType: channelType,
 				peer:        &tg.InputPeerChannel{ChannelID: chat.ID, AccessHash: chat.AccessHash},
-			})
+			}
+			p.rememberPeer(channelInfo)
+			channelAvatar := ""
+			if client := p.currentClient(); client != nil {
+				channelAvatar = p.resolveChatAvatarURL(ctx, client.API(), channelInfo)
+			}
 
 			if chat.Forum {
 				// Un foro nunca se publica como canal con el nombre del grupo: sus
@@ -541,6 +552,7 @@ func (p *TelegramPlugin) applyChats(ctx context.Context, api dialogsAPI, chats [
 				ChannelType:     channelType,
 				SentAtUnix:      nowUnix(),
 				RemoteMessageId: "channel-" + remoteID,
+				AvatarUrl:       channelAvatar,
 			})
 		}
 	}
