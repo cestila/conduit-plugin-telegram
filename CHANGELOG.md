@@ -9,6 +9,14 @@ Every pull request with a user-visible change adds an entry under
 
 ## [Unreleased]
 
+### Added
+
+- `SendPoll` (inputMediaPoll via messages.sendMedia, quiz answers, explanation
+  and close timer), `ClosePoll` (editMessage), `GetPollVoters`
+  (messages.getPollVotes) and a persistent `PollID → Poll` cache. Votes use the
+  raw option bytes (`ans.Option`) and poll updates that omit `u.Poll` are
+  completed from the cache. Declare the `poll_create` capability.
+
 ### Fixed
 
 - `DeleteMessage` uses `channels.deleteMessages` for channels, supergroups and
