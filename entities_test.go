@@ -1,8 +1,10 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
+	conduitv1 "github.com/cestila/ConduitOmniChat/sdk/conduitv1"
 	"github.com/gotd/td/tg"
 )
 
@@ -136,5 +138,26 @@ func TestIncomingMediaRichMetadata(t *testing.T) {
 	gifInfo, _ := describeIncomingDocument(10, &tg.MessageMediaDocument{Document: gifDoc})
 	if !gifInfo.isAnimated {
 		t.Fatalf("GIF debía marcarse animado: %+v", gifInfo)
+	}
+}
+
+func TestOutgoingLocationAndContactMedia(t *testing.T) {
+	geo, ok := buildOutgoingGeoMedia(&conduitv1.ProtoLocation{Latitude: -34.6, Longitude: -58.38}).(*tg.InputMediaGeoPoint)
+	if !ok || geo.GeoPoint == nil {
+		t.Fatalf("media de ubicación inesperado: %T", geo)
+	}
+	point := geo.GeoPoint.(*tg.InputGeoPoint)
+	if point.Lat != -34.6 || point.Long != -58.38 {
+		t.Fatalf("coordenadas inesperadas: %+v", point)
+	}
+	contactMedia, ok := buildOutgoingContactMedia(&conduitv1.ProtoSharedContact{DisplayName: "Ana Pérez", PhoneNumber: "+5491100000001"}).(*tg.InputMediaContact)
+	if !ok {
+		t.Fatalf("media de contacto inesperado")
+	}
+	if contactMedia.FirstName != "Ana" || contactMedia.LastName != "Pérez" || contactMedia.PhoneNumber != "+5491100000001" {
+		t.Fatalf("contacto inesperado: %+v", contactMedia)
+	}
+	if !strings.Contains(contactMedia.Vcard, "FN:Ana Pérez") || !strings.Contains(contactMedia.Vcard, "TEL;TYPE=CELL:+5491100000001") {
+		t.Fatalf("vcard generada incompleta: %q", contactMedia.Vcard)
 	}
 }

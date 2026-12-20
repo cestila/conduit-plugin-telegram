@@ -607,3 +607,73 @@ func (p *TelegramPlugin) sendAlbum(ctx context.Context, client *telegram.Client,
 	}
 	return "", nil
 }
+
+// buildOutgoingGeoMedia arma el media de ubicación estática de Telegram.
+func buildOutgoingGeoMedia(loc *conduitv1.ProtoLocation) tg.InputMediaClass {
+	return &tg.InputMediaGeoPoint{
+		GeoPoint: &tg.InputGeoPoint{Lat: loc.GetLatitude(), Long: loc.GetLongitude()},
+	}
+}
+
+// buildOutgoingContactMedia arma la tarjeta de contacto de Telegram; el nombre
+// se divide en nombre y apellido para los campos del protocolo.
+func buildOutgoingContactMedia(contact *conduitv1.ProtoSharedContact) tg.InputMediaClass {
+	fullName := strings.TrimSpace(contact.GetDisplayName())
+	first, last := fullName, ""
+	if idx := strings.IndexAny(fullName, " "); idx > 0 {
+		first = strings.TrimSpace(fullName[:idx])
+		last = strings.TrimSpace(fullName[idx+1:])
+	}
+	vcard := strings.TrimSpace(contact.GetVcard())
+	if vcard == "" {
+		vcard = "BEGIN:VCARD\nVERSION:3.0\nFN:" + fullName + "\nTEL;TYPE=CELL:" + strings.TrimSpace(contact.GetPhoneNumber()) + "\nEND:VCARD"
+	}
+	return &tg.InputMediaContact{
+		PhoneNumber: strings.TrimSpace(contact.GetPhoneNumber()),
+		FirstName:   first,
+		LastName:    last,
+		Vcard:       vcard,
+	}
+}
+
+// sendLocation envía una ubicación estática con messages.sendMedia.
+func (p *TelegramPlugin) sendLocation(ctx context.Context, client *telegram.Client, peer *peerInfo, loc *conduitv1.ProtoLocation, replyToMsgID int) (string, error) {
+	randomID := rand.Int63()
+	req := &tg.MessagesSendMediaRequest{
+		Peer:     peer.peer,
+		Media:    buildOutgoingGeoMedia(loc),
+		RandomID: randomID,
+	}
+	if replyTo := inputReplyTo(peer.topicID, replyToMsgID); replyTo != nil {
+		req.ReplyTo = replyTo
+	}
+	updates, err := client.API().MessagesSendMedia(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("enviando ubicación: %w", err)
+	}
+	if remoteID := extractMessageID(updates); remoteID != "" {
+		return remoteID, nil
+	}
+	return strconv.FormatInt(randomID, 10), nil
+}
+
+// sendContact envía una tarjeta de contacto con messages.sendMedia.
+func (p *TelegramPlugin) sendContact(ctx context.Context, client *telegram.Client, peer *peerInfo, contact *conduitv1.ProtoSharedContact, replyToMsgID int) (string, error) {
+	randomID := rand.Int63()
+	req := &tg.MessagesSendMediaRequest{
+		Peer:     peer.peer,
+		Media:    buildOutgoingContactMedia(contact),
+		RandomID: randomID,
+	}
+	if replyTo := inputReplyTo(peer.topicID, replyToMsgID); replyTo != nil {
+		req.ReplyTo = replyTo
+	}
+	updates, err := client.API().MessagesSendMedia(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("enviando contacto: %w", err)
+	}
+	if remoteID := extractMessageID(updates); remoteID != "" {
+		return remoteID, nil
+	}
+	return strconv.FormatInt(randomID, 10), nil
+}
