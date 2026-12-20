@@ -145,9 +145,17 @@ func (p *TelegramPlugin) SendOutgoingMessage(ctx context.Context, req *conduitv1
 	}
 
 	attachments := req.GetAttachments()
-	body, err := validateOutgoing(req.GetBody(), attachments)
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+	loc := req.GetLocation()
+	sharedContact := req.GetSharedContact()
+	var body string
+	var err error
+	if loc == nil && sharedContact == nil {
+		body, err = validateOutgoing(req.GetBody(), attachments)
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	} else {
+		body = req.GetBody()
 	}
 
 	peer := p.lookupPeer(req.GetRemoteRecipientId())
@@ -160,9 +168,14 @@ func (p *TelegramPlugin) SendOutgoingMessage(ctx context.Context, req *conduitv1
 
 	var remoteID string
 	replyToMsgID, _ := strconv.Atoi(req.GetReplyToRemoteId())
-	if len(attachments) > 0 {
+	switch {
+	case loc != nil:
+		remoteID, err = p.sendLocation(ctx, client, peer, loc, replyToMsgID)
+	case sharedContact != nil:
+		remoteID, err = p.sendContact(ctx, client, peer, sharedContact, replyToMsgID)
+	case len(attachments) > 0:
 		remoteID, err = p.sendMedia(ctx, client, peer, body, attachments, replyToMsgID)
-	} else {
+	default:
 		remoteID, err = p.sendMessage(ctx, client, peer, body, replyToMsgID)
 	}
 	if err != nil {

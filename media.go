@@ -125,6 +125,9 @@ func isVoiceNoteMIME(mimeType string) bool {
 // remoto devuelto es el del primer envío.
 func (p *TelegramPlugin) sendMedia(ctx context.Context, client *telegram.Client, peer *peerInfo, body string, attachments []*conduitv1.OutgoingAttachment, replyToMsgID int) (string, error) {
 	upload := uploader.NewUploader(client.API())
+	if len(attachments) > 1 {
+		return p.sendAlbum(ctx, client, peer, body, attachments, replyToMsgID)
+	}
 
 	remoteID := ""
 	for index, att := range attachments {
@@ -215,11 +218,18 @@ func isMediaRejected(err error) bool {
 
 // incomingMedia describe el adjunto detectado en un mensaje entrante.
 type incomingMedia struct {
-	fileName    string // nombre visible del adjunto
-	storageName string // nombre único en disco, derivado del id del mensaje
-	mimeType    string
-	contentType string
-	size        int64
+	fileName        string // nombre visible del adjunto
+	storageName     string // nombre único en disco, derivado del id del mensaje
+	mimeType        string
+	contentType     string
+	size            int64
+	width           int
+	height          int
+	durationSeconds int
+	waveform        []int
+	isVoice         bool
+	isAnimated      bool
+	hasSpoiler      bool
 }
 
 // found informa si el mensaje trae un adjunto reconocido.
@@ -268,6 +278,19 @@ func describeIncomingPhoto(msgID int, media *tg.MessageMediaPhoto) (incomingMedi
 		mimeType:    "image/jpeg",
 		contentType: "image",
 		size:        int64(size),
+		hasSpoiler:  media.Spoiler,
+	}
+	for _, sz := range photo.Sizes {
+		switch ps := sz.(type) {
+		case *tg.PhotoSize:
+			if ps != nil && (info.width == 0 || ps.W*ps.H > info.width*info.height) {
+				info.width, info.height = ps.W, ps.H
+			}
+		case *tg.PhotoSizeProgressive:
+			if ps != nil && (info.width == 0 || ps.W*ps.H > info.width*info.height) {
+				info.width, info.height = ps.W, ps.H
+			}
+		}
 	}
 	location := &tg.InputPhotoFileLocation{
 		ID:            photo.ID,
@@ -343,6 +366,52 @@ func describeIncomingDocument(msgID int, media *tg.MessageMediaDocument) (incomi
 		mimeType:    mimeType,
 		contentType: contentType,
 		size:        doc.Size,
+		hasSpoiler:  media.Spoiler,
+	}
+	for _, attribute := range doc.Attributes {
+		switch a := attribute.(type) {
+		case *tg.DocumentAttributeAudio:
+			if a.Voice || media.Voice {
+				info.isVoice = true
+				info.contentType = "audio"
+			}
+			if a.Duration > 0 {
+				info.durationSeconds = a.Duration
+			}
+			if len(a.Waveform) > 0 {
+				// Telegram manda la forma de onda en bytes 0..31: se normaliza a 0..100.
+				info.waveform = make([]int, 0, len(a.Waveform))
+				for _, b := range a.Waveform {
+					level := int(b) * 100 / 31
+					if level > 100 {
+						level = 100
+					}
+					info.waveform = append(info.waveform, level)
+				}
+			}
+		case *tg.DocumentAttributeVideo:
+			if int(a.Duration+0.5) > 0 {
+				info.durationSeconds = int(a.Duration + 0.5)
+			}
+			if a.W > 0 && a.H > 0 {
+				info.width, info.height = a.W, a.H
+			}
+			if a.RoundMessage {
+				info.isAnimated = true
+			}
+		case *tg.DocumentAttributeAnimated:
+			info.isAnimated = true
+		case *tg.DocumentAttributeSticker:
+			info.isAnimated = true
+		}
+	}
+	if media.Voice {
+		info.isVoice = true
+		info.contentType = "audio"
+	}
+	if mimeType == "image/webp" {
+		// Sticker estático: se muestra como imagen, no como documento.
+		info.contentType = "sticker"
 	}
 	location := &tg.InputDocumentFileLocation{
 		ID:            doc.ID,
@@ -494,4 +563,117 @@ func prepareTelegramAudio(filePath, mimeType, fileName string) (string, string, 
 func isNonEmptyTelegramFile(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && !fi.IsDir() && fi.Size() > 0
+}
+
+// sendAlbum sube varios archivos y los envía como álbum nativo de Telegram
+// (messages.sendMultiMedia). Devuelve el id del primer mensaje del álbum.
+func (p *TelegramPlugin) sendAlbum(ctx context.Context, client *telegram.Client, peer *peerInfo, body string, attachments []*conduitv1.OutgoingAttachment, replyToMsgID int) (string, error) {
+	upload := uploader.NewUploader(client.API())
+	items := make([]tg.InputSingleMedia, 0, len(attachments))
+	for index, att := range attachments {
+		name := outgoingFileName(att)
+		uploadPath := att.GetFilePath()
+		mimeType := outgoingMimeType(att)
+		file, err := upload.FromPath(ctx, uploadPath)
+		if err != nil {
+			return "", fmt.Errorf("subiendo %s: %w", name, err)
+		}
+		caption := ""
+		if index == 0 {
+			caption = body
+		}
+		items = append(items, tg.InputSingleMedia{
+			Media:    buildInputMedia(file, mimeType, name),
+			RandomID: rand.Int63(),
+			Message:  caption,
+		})
+	}
+	req := &tg.MessagesSendMultiMediaRequest{
+		Peer:       peer.peer,
+		MultiMedia: items,
+	}
+	if replyTo := inputReplyTo(peer.topicID, replyToMsgID); replyTo != nil {
+		req.ReplyTo = replyTo
+	}
+	updates, err := client.API().MessagesSendMultiMedia(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("enviando álbum: %w", err)
+	}
+	if remoteID := extractMessageID(updates); remoteID != "" {
+		return remoteID, nil
+	}
+	if len(items) > 0 {
+		return strconv.FormatInt(items[0].RandomID, 10), nil
+	}
+	return "", nil
+}
+
+// buildOutgoingGeoMedia arma el media de ubicación estática de Telegram.
+func buildOutgoingGeoMedia(loc *conduitv1.ProtoLocation) tg.InputMediaClass {
+	return &tg.InputMediaGeoPoint{
+		GeoPoint: &tg.InputGeoPoint{Lat: loc.GetLatitude(), Long: loc.GetLongitude()},
+	}
+}
+
+// buildOutgoingContactMedia arma la tarjeta de contacto de Telegram; el nombre
+// se divide en nombre y apellido para los campos del protocolo.
+func buildOutgoingContactMedia(contact *conduitv1.ProtoSharedContact) tg.InputMediaClass {
+	fullName := strings.TrimSpace(contact.GetDisplayName())
+	first, last := fullName, ""
+	if idx := strings.IndexAny(fullName, " "); idx > 0 {
+		first = strings.TrimSpace(fullName[:idx])
+		last = strings.TrimSpace(fullName[idx+1:])
+	}
+	vcard := strings.TrimSpace(contact.GetVcard())
+	if vcard == "" {
+		vcard = "BEGIN:VCARD\nVERSION:3.0\nFN:" + fullName + "\nTEL;TYPE=CELL:" + strings.TrimSpace(contact.GetPhoneNumber()) + "\nEND:VCARD"
+	}
+	return &tg.InputMediaContact{
+		PhoneNumber: strings.TrimSpace(contact.GetPhoneNumber()),
+		FirstName:   first,
+		LastName:    last,
+		Vcard:       vcard,
+	}
+}
+
+// sendLocation envía una ubicación estática con messages.sendMedia.
+func (p *TelegramPlugin) sendLocation(ctx context.Context, client *telegram.Client, peer *peerInfo, loc *conduitv1.ProtoLocation, replyToMsgID int) (string, error) {
+	randomID := rand.Int63()
+	req := &tg.MessagesSendMediaRequest{
+		Peer:     peer.peer,
+		Media:    buildOutgoingGeoMedia(loc),
+		RandomID: randomID,
+	}
+	if replyTo := inputReplyTo(peer.topicID, replyToMsgID); replyTo != nil {
+		req.ReplyTo = replyTo
+	}
+	updates, err := client.API().MessagesSendMedia(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("enviando ubicación: %w", err)
+	}
+	if remoteID := extractMessageID(updates); remoteID != "" {
+		return remoteID, nil
+	}
+	return strconv.FormatInt(randomID, 10), nil
+}
+
+// sendContact envía una tarjeta de contacto con messages.sendMedia.
+func (p *TelegramPlugin) sendContact(ctx context.Context, client *telegram.Client, peer *peerInfo, contact *conduitv1.ProtoSharedContact, replyToMsgID int) (string, error) {
+	randomID := rand.Int63()
+	req := &tg.MessagesSendMediaRequest{
+		Peer:     peer.peer,
+		Media:    buildOutgoingContactMedia(contact),
+		RandomID: randomID,
+	}
+	if replyTo := inputReplyTo(peer.topicID, replyToMsgID); replyTo != nil {
+		req.ReplyTo = replyTo
+	}
+	updates, err := client.API().MessagesSendMedia(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("enviando contacto: %w", err)
+	}
+	if remoteID := extractMessageID(updates); remoteID != "" {
+		return remoteID, nil
+	}
+	return strconv.FormatInt(randomID, 10), nil
 }
