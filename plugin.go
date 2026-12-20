@@ -29,6 +29,7 @@ type TelegramPlugin struct {
 	apiID          int
 	apiHash        string
 	password       string
+	phone          string
 	accountID      string
 	peers          map[string]*peerInfo
 	peersByID      map[string]*peerInfo // índice por dígitos: el core normaliza los ids como teléfonos
@@ -40,6 +41,10 @@ type TelegramPlugin struct {
 	// pollCache guarda PollID → Poll (claves "msg:<id>" y "poll:<id>") para no
 	// corromper encuestas cuando Telegram omite u.Poll.
 	pollCache map[string]*conduitv1.ProtoPoll
+	// Fase 5: login interactivo por teléfono/código y 2FA.
+	authMu          sync.Mutex
+	pendingAuthStep string
+	pendingAuthCh   chan string
 }
 
 // NewTelegramPlugin inicializa el plugin de Telegram.
@@ -66,6 +71,7 @@ func (p *TelegramPlugin) Connect(ctx context.Context, req *conduitv1.ConnectRequ
 		return nil, status.Error(codes.InvalidArgument, "faltan credenciales de Telegram: api_hash")
 	}
 	password := strings.TrimSpace(creds.GetPassword())
+	phone := strings.TrimSpace(creds.GetPhone())
 	accountID := req.GetAccountIdentifier()
 
 	p.mu.Lock()
@@ -96,6 +102,10 @@ func (p *TelegramPlugin) Connect(ctx context.Context, req *conduitv1.ConnectRequ
 	p.apiID = apiID
 	p.apiHash = apiHash
 	p.password = password
+	p.phone = phone
+	if p.pendingAuthCh == nil {
+		p.pendingAuthCh = make(chan string, 1)
+	}
 	p.accountID = accountID
 	p.running = true
 	p.connected = false
@@ -106,10 +116,14 @@ func (p *TelegramPlugin) Connect(ctx context.Context, req *conduitv1.ConnectRequ
 	go p.run(runCtx)
 
 	if pairing {
+		msg := "Esperando escaneo del código QR de Telegram"
+		if phone != "" {
+			msg = "Esperando código de acceso de Telegram"
+		}
 		return &conduitv1.ConnectResponse{
 			Success: true,
 			Pairing: true,
-			Message: "Esperando escaneo del código QR de Telegram",
+			Message: msg,
 		}, nil
 	}
 	return &conduitv1.ConnectResponse{
@@ -174,9 +188,9 @@ func (p *TelegramPlugin) SendOutgoingMessage(ctx context.Context, req *conduitv1
 	case sharedContact != nil:
 		remoteID, err = p.sendContact(ctx, client, peer, sharedContact, replyToMsgID)
 	case len(attachments) > 0:
-		remoteID, err = p.sendMedia(ctx, client, peer, body, attachments, replyToMsgID)
+		remoteID, err = p.sendMedia(ctx, client, peer, body, attachments, replyToMsgID, req.GetSilent(), req.GetScheduleAtUnix())
 	default:
-		remoteID, err = p.sendMessage(ctx, client, peer, body, replyToMsgID)
+		remoteID, err = p.sendMessage(ctx, client, peer, body, replyToMsgID, req.GetSilent(), req.GetScheduleAtUnix())
 	}
 	if err != nil {
 		return &conduitv1.OutgoingMessageResponse{

@@ -123,7 +123,7 @@ func isVoiceNoteMIME(mimeType string) bool {
 // sendMedia sube cada adjunto y lo envía con messages.sendMedia.
 // El cuerpo del mensaje viaja como caption solo en el primer adjunto y el id
 // remoto devuelto es el del primer envío.
-func (p *TelegramPlugin) sendMedia(ctx context.Context, client *telegram.Client, peer *peerInfo, body string, attachments []*conduitv1.OutgoingAttachment, replyToMsgID int) (string, error) {
+func (p *TelegramPlugin) sendMedia(ctx context.Context, client *telegram.Client, peer *peerInfo, body string, attachments []*conduitv1.OutgoingAttachment, replyToMsgID int, silent bool, scheduleAt int64) (string, error) {
 	upload := uploader.NewUploader(client.API())
 	if len(attachments) > 1 {
 		return p.sendAlbum(ctx, client, peer, body, attachments, replyToMsgID)
@@ -161,6 +161,10 @@ func (p *TelegramPlugin) sendMedia(ctx context.Context, client *telegram.Client,
 			Media:    buildInputMedia(file, mimeType, name),
 			Message:  caption,
 			RandomID: randomID,
+			Silent:   silent,
+		}
+		if scheduleAt > 0 {
+			mediaReq.SetScheduleDate(int(scheduleAt))
 		}
 		replyTo := inputReplyTo(peer.topicID, replyToMsgID)
 		if replyTo != nil {

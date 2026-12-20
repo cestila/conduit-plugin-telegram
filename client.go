@@ -340,7 +340,14 @@ func (p *TelegramPlugin) authenticate(ctx context.Context, client *telegram.Clie
 	}
 
 	if !authStatus.Authorized {
-		if _, err := client.QR().Auth(ctx, loggedIn, p.showQR); err != nil {
+		p.mu.RLock()
+		phone := p.phone
+		p.mu.RUnlock()
+		if phone != "" {
+			if err := p.authenticatePhone(ctx, client, phone); err != nil {
+				return fmt.Errorf("login por teléfono: %w", err)
+			}
+		} else if _, err := client.QR().Auth(ctx, loggedIn, p.showQR); err != nil {
 			if tgerr.Is(err, "SESSION_PASSWORD_NEEDED") {
 				if err := p.submitCloudPassword(ctx, client); err != nil {
 					return err
