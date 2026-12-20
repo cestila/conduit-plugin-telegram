@@ -744,6 +744,10 @@ func (p *TelegramPlugin) rememberEntities(e *tg.Entities) {
 // handleMessage convierte un mensaje MTProto en un evento para el core.
 func (p *TelegramPlugin) handleMessage(e *tg.Entities, m tg.MessageClass) {
 	if service, ok := m.(*tg.MessageService); ok && service != nil {
+		if call, ok := service.Action.(*tg.MessageActionPhoneCall); ok && call != nil {
+			p.emitCallEvent(service, call)
+			return
+		}
 		// Crear o editar un tema no llega como mensaje normal: dispara un resync del foro.
 		p.handleServiceMessage(service)
 		return
@@ -1456,4 +1460,51 @@ func (p *TelegramPlugin) rememberHistoryEntities(res tg.MessagesMessagesClass) {
 		}
 	}
 	p.rememberEntities(entities)
+}
+
+// emitCallEvent traduce una MessageActionPhoneCall a un evento call.event.
+func (p *TelegramPlugin) emitCallEvent(service *tg.MessageService, call *tg.MessageActionPhoneCall) {
+	remoteID, kind, _ := remoteIDForPeer(service.PeerID)
+	if remoteID == "" {
+		return
+	}
+	state := "ended"
+	if call.Duration == 0 {
+		state = "missed"
+	}
+	summary := telegramCallSummary(state, int32(call.Duration), call.Video)
+	senderID := ""
+	if service.FromID != nil {
+		switch from := service.FromID.(type) {
+		case *tg.PeerUser:
+			senderID = strconv.FormatInt(from.UserID, 10)
+		case *tg.PeerChannel:
+			senderID = remoteIDForChannel(from.ChannelID)
+		}
+	}
+	channelType := "dm"
+	if kind == kindGroup || kind == kindChannel {
+		channelType = "group"
+	}
+	p.emit(&conduitv1.PluginEvent{
+		EventType:           "call.event",
+		RemoteMessageId:     "call-" + strconv.Itoa(service.ID),
+		RemoteSenderId:      senderID,
+		SenderName:          "contact",
+		Body:                summary,
+		SentAtUnix:          int64(service.Date),
+		ChatJid:             remoteID,
+		ChannelName:         p.peerTitle(remoteID),
+		ChannelType:         channelType,
+		CallEventState:      state,
+		CallDurationSeconds: int32(call.Duration),
+		CallEventVideo:      call.Video,
+	})
+}
+
+func (p *TelegramPlugin) peerTitle(remoteID string) string {
+	if peer := p.lookupPeer(remoteID); peer != nil {
+		return peer.title
+	}
+	return ""
 }
