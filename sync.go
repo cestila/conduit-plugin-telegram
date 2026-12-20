@@ -1047,7 +1047,7 @@ func inputReplyTo(topicID, replyToMsgID int) tg.InputReplyToClass {
 }
 
 // sendMessage envía texto a un chat registrado y devuelve el id remoto.
-func (p *TelegramPlugin) sendMessage(ctx context.Context, client *telegram.Client, peer *peerInfo, body string, replyToMsgID int) (string, error) {
+func (p *TelegramPlugin) sendMessage(ctx context.Context, client *telegram.Client, peer *peerInfo, body string, replyToMsgID int, silent bool, scheduleAt int64) (string, error) {
 	randomID := rand.Int63()
 
 	plainText, entities := parseMarkdownEntities(body)
@@ -1055,6 +1055,10 @@ func (p *TelegramPlugin) sendMessage(ctx context.Context, client *telegram.Clien
 		Peer:     peer.peer,
 		Message:  plainText,
 		RandomID: randomID,
+		Silent:   silent,
+	}
+	if scheduleAt > 0 {
+		req.SetScheduleDate(int(scheduleAt))
 	}
 	if len(entities) > 0 {
 		req.Entities = entities
