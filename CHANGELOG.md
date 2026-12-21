@@ -33,6 +33,9 @@ Every pull request with a user-visible change adds an entry under
 
 ### Fixed
 
+- Store cached Telegram avatars under
+  `~/.local/share/conduit/media/avatars/telegram` so Tauri's `local-media://`
+  allowlist can serve them.
 - `DeleteMessage` uses `channels.deleteMessages` for channels, supergroups and
   forums instead of always `messages.deleteMessages`, so deleting still works
   there.

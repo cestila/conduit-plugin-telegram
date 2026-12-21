@@ -4,10 +4,24 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gotd/td/tg"
 )
+
+// Regresión: los avatares de Telegram deben vivir dentro de ~/.local/share/conduit/media
+// para que la allowlist local-media:// de Tauri los sirva.
+func TestTelegramAvatarDirWithinMediaRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	mediaRoot := filepath.Join(home, ".local", "share", "conduit", "media")
+	got := telegramAvatarDir()
+	rel, err := filepath.Rel(mediaRoot, got)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Fatalf("telegramAvatarDir()=%q debe estar dentro de %q", got, mediaRoot)
+	}
+}
 
 // S5/B20: la foto de usuario cacheada localmente se devuelve sin tocar la red.
 func TestResolveUserAvatarURLUsesCachedFile(t *testing.T) {

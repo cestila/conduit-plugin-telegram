@@ -18,7 +18,7 @@ func telegramAvatarDir() string {
 	if err != nil || home == "" {
 		home = "."
 	}
-	dir := filepath.Join(home, ".local", "share", "conduit", "telegram", "avatars")
+	dir := filepath.Join(home, ".local", "share", "conduit", "media", "avatars", "telegram")
 	_ = os.MkdirAll(dir, 0o700)
 	return dir
 }
