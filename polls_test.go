@@ -113,3 +113,31 @@ func TestReactionToEmojiCustomEmoji(t *testing.T) {
 		t.Fatalf("nil = %q", got)
 	}
 }
+
+func TestPollVotersFromVotesListResolvesUsersFromResponse(t *testing.T) {
+	res := &tg.MessagesVotesList{
+		Users: []tg.UserClass{
+			&tg.User{ID: 101, FirstName: "Ana", LastName: "Pérez"},
+			&tg.User{ID: 202, Username: "betodev"},
+			&tg.User{ID: 303, Self: true, FirstName: "Carlos"},
+		},
+		Votes: []tg.MessagePeerVoteClass{
+			&tg.MessagePeerVote{Peer: &tg.PeerUser{UserID: 101}, Date: 10},
+			&tg.MessagePeerVoteMultiple{Peer: &tg.PeerUser{UserID: 202}, Date: 20},
+			&tg.MessagePeerVote{Peer: &tg.PeerUser{UserID: 303}, Date: 30},
+		},
+	}
+	voters := pollVotersFromVotesList(res, nil)
+	if len(voters) != 3 {
+		t.Fatalf("esperaba 3 votantes, obtuve %d: %+v", len(voters), voters)
+	}
+	if voters[0].GetUserId() != "u101" || voters[0].GetDisplayName() != "Ana Pérez" {
+		t.Fatalf("votante 0 inesperado: %+v", voters[0])
+	}
+	if voters[1].GetUserId() != "u202" || voters[1].GetDisplayName() != "@betodev" {
+		t.Fatalf("votante 1 inesperado: %+v", voters[1])
+	}
+	if voters[2].GetUserId() != "u303" || voters[2].GetDisplayName() != "Carlos" {
+		t.Fatalf("votante 2 inesperado: %+v", voters[2])
+	}
+}
