@@ -9,6 +9,8 @@ Every pull request with a user-visible change adds an entry under
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-22
+
 ### Fixed
 
 - `GetPollVoters` now resolves voter display names from `res.Users` and
@@ -149,7 +151,8 @@ Tagged, but the release build failed and no binaries were published. Use
 - Plugin manifest (`GetManifest`) so the desktop app renders the account form
   and QR instructions.
 
-[Unreleased]: https://github.com/cestila/conduit-plugin-telegram/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/cestila/conduit-plugin-telegram/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/cestila/conduit-plugin-telegram/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/cestila/conduit-plugin-telegram/compare/v0.1.6...v1.0.0
 [0.1.6]: https://github.com/cestila/conduit-plugin-telegram/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/cestila/conduit-plugin-telegram/compare/v0.1.4...v0.1.5
