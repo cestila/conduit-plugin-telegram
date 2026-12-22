@@ -9,27 +9,36 @@ Every pull request with a user-visible change adds an entry under
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-22
+
 ### Added
 
+- Call log events (`MessageActionPhoneCall` emitted as `call.event`) and
+  read-only Telegram stories via `stories.getAllStories` (`ListStatuses`).
+- Groups, invite links, moderation, forum topic CRUD, channel post comments,
+  interactive messages, contact blocking, own profile edit, scheduled/silent
+  send support, and interactive auth steps (`SubmitAuthStep`).
+- Rich text entities and Markdown-to-entity sending, native albums
+  (`MessagesSendMultiMedia` / `GroupedID`), TTL/spoiler metadata, rich media
+  metadata (dimensions, duration, normalized waveform, voice/sticker/GIF), and
+  outgoing location/contact sharing.
 - Chat organization: archive (`folders.editPeerFolders`), pin, mute, mark
   unread, delete/clear history, disappearing TTL, Telegram folders
   (`DialogFilters` with a JSON filter) and cached group/channel avatars emitted
   on contact sync.
-
-### Added
-
 - Messaging parity: native `ForwardMessage`, `SendChatAction` (typing), cloud
   drafts (`SaveDraft`/`ClearDraft`), outbox read receipts, live pin updates,
   incoming typing/presence events, custom emoji reactions and cached user
   avatars. Events carry the `account_id` of the account.
-
-### Added
-
 - `SendPoll` (inputMediaPoll via messages.sendMedia, quiz answers, explanation
   and close timer), `ClosePoll` (editMessage), `GetPollVoters`
   (messages.getPollVotes) and a persistent `PollID → Poll` cache. Votes use the
   raw option bytes (`ans.Option`) and poll updates that omit `u.Poll` are
   completed from the cache. Declare the `poll_create` capability.
+
+### Changed
+
+- Updated `github.com/cestila/ConduitOmniChat/sdk` to `v1.0.0`.
 
 ### Fixed
 
@@ -134,7 +143,8 @@ Tagged, but the release build failed and no binaries were published. Use
 - Plugin manifest (`GetManifest`) so the desktop app renders the account form
   and QR instructions.
 
-[Unreleased]: https://github.com/cestila/conduit-plugin-telegram/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/cestila/conduit-plugin-telegram/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/cestila/conduit-plugin-telegram/compare/v0.1.6...v1.0.0
 [0.1.6]: https://github.com/cestila/conduit-plugin-telegram/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/cestila/conduit-plugin-telegram/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/cestila/conduit-plugin-telegram/compare/v0.1.3...v0.1.4
