@@ -9,6 +9,12 @@ Every pull request with a user-visible change adds an entry under
 
 ## [Unreleased]
 
+### Fixed
+
+- `GetPollVoters` now resolves voter display names from `res.Users` and
+  `res.Chats` returned by `messages.getPollVotes` (and warms the peer cache)
+  before falling back to cached peers or raw `u<id>` identifiers.
+
 ## [1.0.0] - 2026-12-22
 
 ### Added

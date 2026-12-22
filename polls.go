@@ -337,38 +337,85 @@ func (p *TelegramPlugin) GetPollVoters(ctx context.Context, req *conduitv1.Plugi
 	if err != nil {
 		return &conduitv1.PluginGetPollVotersResponse{Success: false, ErrorMessage: fmt.Sprintf("error obteniendo votantes en Telegram: %v", err)}, nil
 	}
-	var voters []*conduitv1.PollVoter
-	for _, vc := range res.Votes {
-		switch v := vc.(type) {
-		case *tg.MessagePeerVote:
-			remoteID, _, _ := remoteIDForPeer(v.Peer)
-			name := remoteID
-			if info := p.lookupPeer(remoteID); info != nil && info.title != "" {
-				name = info.title
-			}
-			voters = append(voters, &conduitv1.PollVoter{
-				UserId:      remoteID,
-				DisplayName: name,
-				VotedAtUnix: int64(v.Date),
-			})
-		case *tg.MessagePeerVoteMultiple:
-			remoteID, _, _ := remoteIDForPeer(v.Peer)
-			name := remoteID
-			if info := p.lookupPeer(remoteID); info != nil && info.title != "" {
-				name = info.title
-			}
-			voters = append(voters, &conduitv1.PollVoter{
-				UserId:      remoteID,
-				DisplayName: name,
-				VotedAtUnix: int64(v.Date),
-			})
-		}
-	}
+	p.cacheUsers(res.Users)
+	voters := pollVotersFromVotesList(res, p.lookupPeer)
 	return &conduitv1.PluginGetPollVotersResponse{
 		Success: true,
 		Voters:  voters,
 		HasMore: res.NextOffset != "",
 	}, nil
+}
+
+// pollVotersFromVotesList traduce messages.votesList usando primero los usuarios
+// y chats devueltos en la misma respuesta antes de caer a la caché de peers.
+func pollVotersFromVotesList(res *tg.MessagesVotesList, lookupPeer func(string) *peerInfo) []*conduitv1.PollVoter {
+	if res == nil {
+		return nil
+	}
+	usersByRemoteID := make(map[string]string, len(res.Users))
+	for _, uc := range res.Users {
+		u, ok := uc.(*tg.User)
+		if !ok || u == nil {
+			continue
+		}
+		name := strings.TrimSpace(strings.TrimSpace(u.FirstName) + " " + strings.TrimSpace(u.LastName))
+		if name == "" && u.Username != "" {
+			name = "@" + u.Username
+		}
+		if name == "" && u.Phone != "" {
+			name = u.Phone
+		}
+		if name != "" {
+			usersByRemoteID[userRemoteID(u.ID)] = name
+		}
+	}
+	chatsByRemoteID := make(map[string]string, len(res.Chats))
+	for _, cc := range res.Chats {
+		switch ch := cc.(type) {
+		case *tg.Chat:
+			if ch != nil && strings.TrimSpace(ch.Title) != "" {
+				chatsByRemoteID[groupRemoteID(ch.ID)] = strings.TrimSpace(ch.Title)
+			}
+		case *tg.Channel:
+			if ch != nil && strings.TrimSpace(ch.Title) != "" {
+				chatsByRemoteID[channelRemoteID(ch.ID)] = strings.TrimSpace(ch.Title)
+			}
+		}
+	}
+	resolveName := func(remoteID string) string {
+		if name := usersByRemoteID[remoteID]; name != "" {
+			return name
+		}
+		if name := chatsByRemoteID[remoteID]; name != "" {
+			return name
+		}
+		if lookupPeer != nil {
+			if info := lookupPeer(remoteID); info != nil && strings.TrimSpace(info.title) != "" {
+				return strings.TrimSpace(info.title)
+			}
+		}
+		return remoteID
+	}
+	var voters []*conduitv1.PollVoter
+	for _, vc := range res.Votes {
+		switch v := vc.(type) {
+		case *tg.MessagePeerVote:
+			remoteID, _, _ := remoteIDForPeer(v.Peer)
+			voters = append(voters, &conduitv1.PollVoter{
+				UserId:      remoteID,
+				DisplayName: resolveName(remoteID),
+				VotedAtUnix: int64(v.Date),
+			})
+		case *tg.MessagePeerVoteMultiple:
+			remoteID, _, _ := remoteIDForPeer(v.Peer)
+			voters = append(voters, &conduitv1.PollVoter{
+				UserId:      remoteID,
+				DisplayName: resolveName(remoteID),
+				VotedAtUnix: int64(v.Date),
+			})
+		}
+	}
+	return voters
 }
 
 func clonePoll(poll *conduitv1.ProtoPoll) *conduitv1.ProtoPoll {
