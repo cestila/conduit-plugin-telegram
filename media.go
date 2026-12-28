@@ -48,13 +48,35 @@ func outgoingFileName(att *conduitv1.OutgoingAttachment) string {
 // outgoingMimeType resuelve el MIME del adjunto; el core ya lo infiere, pero se
 // mantiene un fallback por extensión para no romper con clientes viejos.
 func outgoingMimeType(att *conduitv1.OutgoingAttachment) string {
-	if mimeType := strings.TrimSpace(att.GetMimeType()); mimeType != "" {
+	if mimeType := stripMimeParams(att.GetMimeType()); mimeType != "" {
 		return mimeType
 	}
-	if mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(att.GetFilePath()))); mimeType != "" {
+	if mimeType := stripMimeParams(mime.TypeByExtension(strings.ToLower(filepath.Ext(att.GetFilePath())))); mimeType != "" {
 		return mimeType
 	}
 	return "application/octet-stream"
+}
+
+// stripMimeParams quita parámetros como "; charset=utf-8" del MIME. Telegram
+// espera el tipo a secas en el atributo del documento.
+func stripMimeParams(mimeType string) string {
+	mimeType = strings.TrimSpace(mimeType)
+	if i := strings.Index(mimeType, ";"); i >= 0 {
+		mimeType = strings.TrimSpace(mimeType[:i])
+	}
+	return mimeType
+}
+
+// fallbackDocumentMedia arma el documento plano con el que se reintenta un
+// adjunto rechazado como media. Usa application/octet-stream porque es el MIME
+// genérico que Telegram acepta siempre, incluso para .md (text/markdown).
+func fallbackDocumentMedia(uploaded tg.InputFileClass, fileName string) tg.InputMediaClass {
+	return &tg.InputMediaUploadedDocument{
+		File:       uploaded,
+		MimeType:   "application/octet-stream",
+		ForceFile:  true,
+		Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: fileName}},
+	}
 }
 
 // buildInputMedia traduce un archivo subido al media TL que corresponde a su MIME.
@@ -177,13 +199,8 @@ func (p *TelegramPlugin) sendMedia(ctx context.Context, client *telegram.Client,
 			// entrega el archivo igual en vez de perder el envío.
 			log.Printf("ℹ️ Telegram rechazó %s como media, se reintenta como documento: %v", name, err)
 			fallbackReq := &tg.MessagesSendMediaRequest{
-				Peer: peer.peer,
-				Media: &tg.InputMediaUploadedDocument{
-					File:       file,
-					MimeType:   mimeType,
-					ForceFile:  true,
-					Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: name}},
-				},
+				Peer:     peer.peer,
+				Media:    fallbackDocumentMedia(file, name),
 				Message:  caption,
 				RandomID: randomID,
 			}
@@ -213,6 +230,7 @@ func isMediaRejected(err error) bool {
 	return tgerr.Is(err,
 		"MEDIA_INVALID",
 		"MEDIA_EMPTY",
+		"MEDIA_FILE_INVALID",
 		"PHOTO_EXT_INVALID",
 		"IMAGE_PROCESS_FAILED",
 		"VIDEO_CONTENT_TYPE_INVALID",
@@ -573,7 +591,13 @@ func isNonEmptyTelegramFile(path string) bool {
 // (messages.sendMultiMedia). Devuelve el id del primer mensaje del álbum.
 func (p *TelegramPlugin) sendAlbum(ctx context.Context, client *telegram.Client, peer *peerInfo, body string, attachments []*conduitv1.OutgoingAttachment, replyToMsgID int) (string, error) {
 	upload := uploader.NewUploader(client.API())
-	items := make([]tg.InputSingleMedia, 0, len(attachments))
+	type albumEntry struct {
+		name    string
+		file    tg.InputFileClass
+		media   tg.InputMediaClass
+		caption string
+	}
+	entries := make([]albumEntry, 0, len(attachments))
 	for index, att := range attachments {
 		name := outgoingFileName(att)
 		uploadPath := att.GetFilePath()
@@ -586,20 +610,47 @@ func (p *TelegramPlugin) sendAlbum(ctx context.Context, client *telegram.Client,
 		if index == 0 {
 			caption = body
 		}
-		items = append(items, tg.InputSingleMedia{
-			Media:    buildInputMedia(file, mimeType, name),
-			RandomID: rand.Int63(),
-			Message:  caption,
+		entries = append(entries, albumEntry{
+			name:    name,
+			file:    file,
+			media:   buildInputMedia(file, mimeType, name),
+			caption: caption,
 		})
 	}
+	buildItems := func(genericDocument bool) []tg.InputSingleMedia {
+		items := make([]tg.InputSingleMedia, 0, len(entries))
+		for _, entry := range entries {
+			media := entry.media
+			if genericDocument {
+				media = fallbackDocumentMedia(entry.file, entry.name)
+			}
+			items = append(items, tg.InputSingleMedia{
+				Media:    media,
+				RandomID: rand.Int63(),
+				Message:  entry.caption,
+			})
+		}
+		return items
+	}
+	items := buildItems(false)
 	req := &tg.MessagesSendMultiMediaRequest{
 		Peer:       peer.peer,
 		MultiMedia: items,
 	}
-	if replyTo := inputReplyTo(peer.topicID, replyToMsgID); replyTo != nil {
+	replyTo := inputReplyTo(peer.topicID, replyToMsgID)
+	if replyTo != nil {
 		req.ReplyTo = replyTo
 	}
 	updates, err := client.API().MessagesSendMultiMedia(ctx, req)
+	if err != nil && isMediaRejected(err) {
+		log.Printf("ℹ️ Telegram rechazó el álbum como media, se reintenta como documentos planos: %v", err)
+		items = buildItems(true)
+		fallbackReq := &tg.MessagesSendMultiMediaRequest{Peer: peer.peer, MultiMedia: items}
+		if replyTo != nil {
+			fallbackReq.ReplyTo = replyTo
+		}
+		updates, err = client.API().MessagesSendMultiMedia(ctx, fallbackReq)
+	}
 	if err != nil {
 		return "", fmt.Errorf("enviando álbum: %w", err)
 	}

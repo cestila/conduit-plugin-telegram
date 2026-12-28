@@ -9,6 +9,15 @@ Every pull request with a user-visible change adds an entry under
 
 ## [Unreleased]
 
+### Fixed
+
+- Outgoing attachments no longer fail with Telegram's `MEDIA_FILE_INVALID`,
+  which rejected Markdown (`.md`) files sent as `text/markdown`. The outgoing
+  MIME type is now stripped of parameters (for example
+  `text/markdown; charset=utf-8`), `MEDIA_FILE_INVALID` triggers the plain
+  document retry, and the retry sends a generic binary document
+  (`application/octet-stream`) for both single attachments and albums.
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed
