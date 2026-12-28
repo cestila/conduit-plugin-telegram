@@ -1,9 +1,16 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 
 	conduitv1 "github.com/cestila/ConduitOmniChat/sdk/conduitv1"
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 )
@@ -369,4 +376,282 @@ func TestIsMediaRejected(t *testing.T) {
 	if isMediaRejected(nil) {
 		t.Fatal("nil no es un rechazo de media")
 	}
+}
+
+// Un archivo .md viaja como documento con MIME text/markdown. Telegram rechaza
+// ese envío con MEDIA_FILE_INVALID, así que el MIME debe normalizarse y el
+// fallback a documento plano debe cubrir ese código.
+func TestOutgoingMimeTypeStripsParameters(t *testing.T) {
+	att := &conduitv1.OutgoingAttachment{FilePath: "/tmp/notas.md", MimeType: "text/markdown; charset=utf-8"}
+	if got := outgoingMimeType(att); got != "text/markdown" {
+		t.Fatalf("outgoingMimeType = %q, se esperaba text/markdown", got)
+	}
+	plain := &conduitv1.OutgoingAttachment{FilePath: "/tmp/doc.pdf", MimeType: "application/pdf"}
+	if got := outgoingMimeType(plain); got != "application/pdf" {
+		t.Fatalf("outgoingMimeType = %q, se esperaba application/pdf", got)
+	}
+}
+
+func TestIsMediaRejectedHandlesMediaFileInvalid(t *testing.T) {
+	if !isMediaRejected(tgerr.New(400, "MEDIA_FILE_INVALID")) {
+		t.Fatal("MEDIA_FILE_INVALID debería disparar el fallback a documento")
+	}
+}
+
+func TestFallbackDocumentMediaUsesGenericMime(t *testing.T) {
+	file := &tg.InputFile{ID: 3, Parts: 1, Name: "notas.md"}
+
+	media := fallbackDocumentMedia(file, "notas.md")
+	doc := requireUploadedDocument(t, media)
+	if doc.MimeType != "application/octet-stream" {
+		t.Fatalf("MimeType = %q, se esperaba application/octet-stream", doc.MimeType)
+	}
+	if !doc.ForceFile {
+		t.Fatal("el fallback debe forzar el envío como archivo")
+	}
+	requireFilenameAttribute(t, doc.Attributes, "notas.md")
+}
+
+// fakeTelegramInvoker simula la API de Telegram para probar los reintentos de
+// sendMedia/sendAlbum sin red: registra cada pedido y responde según el intento.
+type fakeTelegramInvoker struct {
+	sendMediaReqs      []*tg.MessagesSendMediaRequest
+	sendMultiMediaReqs []*tg.MessagesSendMultiMediaRequest
+	sendMediaFn        func(attempt int, req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error)
+	sendMultiMediaFn   func(attempt int, req *tg.MessagesSendMultiMediaRequest) (tg.UpdatesClass, error)
+}
+
+func (f *fakeTelegramInvoker) Invoke(_ context.Context, input bin.Encoder, output bin.Decoder) error {
+	switch req := input.(type) {
+	case *tg.UploadSaveFilePartRequest, *tg.UploadSaveBigFilePartRequest:
+		var buf bin.Buffer
+		if err := (&tg.BoolTrue{}).Encode(&buf); err != nil {
+			return err
+		}
+		return output.Decode(&buf)
+	case *tg.MessagesSendMediaRequest:
+		f.sendMediaReqs = append(f.sendMediaReqs, req)
+		updates, err := f.sendMediaFn(len(f.sendMediaReqs), req)
+		if err != nil {
+			return err
+		}
+		var buf bin.Buffer
+		if err := updates.Encode(&buf); err != nil {
+			return err
+		}
+		return output.Decode(&buf)
+	case *tg.MessagesSendMultiMediaRequest:
+		f.sendMultiMediaReqs = append(f.sendMultiMediaReqs, req)
+		updates, err := f.sendMultiMediaFn(len(f.sendMultiMediaReqs), req)
+		if err != nil {
+			return err
+		}
+		var buf bin.Buffer
+		if err := updates.Encode(&buf); err != nil {
+			return err
+		}
+		return output.Decode(&buf)
+	default:
+		return fmt.Errorf("pedido RPC inesperado: %T", input)
+	}
+}
+
+func fakeTelegramClient(inv *fakeTelegramInvoker) *telegram.Client {
+	return telegram.NewClient(1, "hash", telegram.Options{
+		NoUpdates: true,
+		Middlewares: []telegram.Middleware{
+			telegram.MiddlewareFunc(func(_ tg.Invoker) telegram.InvokeFunc {
+				return inv.Invoke
+			}),
+		},
+	})
+}
+
+func writeTempAttachment(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("escribiendo %s: %v", name, err)
+	}
+	return path
+}
+
+func mediaIDUpdates(id int) tg.UpdatesClass {
+	return &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateMessageID{ID: id, RandomID: 1}}}
+}
+
+// Un .md rechazado con MEDIA_FILE_INVALID debe reintentarse una sola vez como
+// documento binario genérico, conservando peer, caption y reply.
+func TestSendMediaRetriesOnceAsGenericDocumentOnMediaFileInvalid(t *testing.T) {
+	mdPath := writeTempAttachment(t, "notas.md", "# Hola\n")
+	peer := &peerInfo{
+		kind:    kindChannel,
+		topicID: 42,
+		peer:    &tg.InputPeerChannel{ChannelID: 100, AccessHash: 200},
+	}
+	newAtt := func() []*conduitv1.OutgoingAttachment {
+		return []*conduitv1.OutgoingAttachment{
+			{FilePath: mdPath, FileName: "notas.md", MimeType: "text/markdown; charset=utf-8"},
+		}
+	}
+
+	t.Run("reintenta_y_conserva_campos", func(t *testing.T) {
+		inv := &fakeTelegramInvoker{
+			sendMediaFn: func(attempt int, _ *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
+				if attempt == 1 {
+					return nil, tgerr.New(400, "MEDIA_FILE_INVALID")
+				}
+				return mediaIDUpdates(501), nil
+			},
+		}
+
+		id, err := NewTelegramPlugin().sendMedia(context.Background(), fakeTelegramClient(inv), peer, "caption md", newAtt(), 99, false, 0)
+		if err != nil {
+			t.Fatalf("sendMedia falló: %v", err)
+		}
+		if id != "501" {
+			t.Fatalf("id = %q, se esperaba 501", id)
+		}
+		if len(inv.sendMediaReqs) != 2 {
+			t.Fatalf("pedidos MessagesSendMedia = %d, se esperaban 2", len(inv.sendMediaReqs))
+		}
+		if firstDoc := requireUploadedDocument(t, inv.sendMediaReqs[0].Media); firstDoc.MimeType != "text/markdown" {
+			t.Fatalf("MimeType del primer intento = %q, se esperaba text/markdown", firstDoc.MimeType)
+		}
+		fallbackDoc := requireUploadedDocument(t, inv.sendMediaReqs[1].Media)
+		if fallbackDoc.MimeType != "application/octet-stream" || !fallbackDoc.ForceFile {
+			t.Fatalf("documento del reintento = %+v, se esperaba application/octet-stream con ForceFile", fallbackDoc)
+		}
+		requireFilenameAttribute(t, fallbackDoc.Attributes, "notas.md")
+		if inv.sendMediaReqs[1].Message != "caption md" {
+			t.Fatalf("caption del reintento = %q, se esperaba caption md", inv.sendMediaReqs[1].Message)
+		}
+		if !reflect.DeepEqual(inv.sendMediaReqs[1].Peer, peer.peer) {
+			t.Fatalf("peer del reintento = %#v, se esperaba %#v", inv.sendMediaReqs[1].Peer, peer.peer)
+		}
+		if wantReply := inputReplyTo(42, 99); !reflect.DeepEqual(inv.sendMediaReqs[1].ReplyTo, wantReply) {
+			t.Fatalf("reply del reintento = %#v, se esperaba %#v", inv.sendMediaReqs[1].ReplyTo, wantReply)
+		}
+	})
+
+	t.Run("no_reintenta_mas_de_una_vez_ni_traga_el_error", func(t *testing.T) {
+		inv := &fakeTelegramInvoker{
+			sendMediaFn: func(_ int, _ *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
+				return nil, tgerr.New(400, "MEDIA_FILE_INVALID")
+			},
+		}
+
+		if _, err := NewTelegramPlugin().sendMedia(context.Background(), fakeTelegramClient(inv), peer, "caption", newAtt(), 0, false, 0); err == nil {
+			t.Fatal("se esperaba error cuando el reintento también falla")
+		}
+		if len(inv.sendMediaReqs) != 2 {
+			t.Fatalf("pedidos MessagesSendMedia = %d, se esperaban 2", len(inv.sendMediaReqs))
+		}
+	})
+
+	t.Run("no_reintenta_errores_de_permisos", func(t *testing.T) {
+		inv := &fakeTelegramInvoker{
+			sendMediaFn: func(_ int, _ *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
+				return nil, tgerr.New(403, "CHAT_WRITE_FORBIDDEN")
+			},
+		}
+
+		if _, err := NewTelegramPlugin().sendMedia(context.Background(), fakeTelegramClient(inv), peer, "caption", newAtt(), 0, false, 0); err == nil {
+			t.Fatal("se esperaba el error CHAT_WRITE_FORBIDDEN")
+		}
+		if len(inv.sendMediaReqs) != 1 {
+			t.Fatalf("pedidos MessagesSendMedia = %d, se esperaba 1", len(inv.sendMediaReqs))
+		}
+	})
+}
+
+// Un álbum con .md rechazado como media debe reintentarse una sola vez enviando
+// todos los items como documentos binarios genéricos.
+func TestSendAlbumRetriesOnceAsGenericDocuments(t *testing.T) {
+	mdPath := writeTempAttachment(t, "notas.md", "# Album\n")
+	pngPath := writeTempAttachment(t, "foto.png", "pngdata")
+	peer := &peerInfo{
+		kind:    kindChannel,
+		topicID: 42,
+		peer:    &tg.InputPeerChannel{ChannelID: 100, AccessHash: 200},
+	}
+	newAtts := func() []*conduitv1.OutgoingAttachment {
+		return []*conduitv1.OutgoingAttachment{
+			{FilePath: mdPath, FileName: "notas.md", MimeType: "text/markdown; charset=utf-8"},
+			{FilePath: pngPath, FileName: "foto.png", MimeType: "image/png"},
+		}
+	}
+
+	t.Run("reintenta_conservando_peer_reply_captions_e_id", func(t *testing.T) {
+		inv := &fakeTelegramInvoker{
+			sendMultiMediaFn: func(attempt int, _ *tg.MessagesSendMultiMediaRequest) (tg.UpdatesClass, error) {
+				if attempt == 1 {
+					return nil, tgerr.New(400, "MEDIA_FILE_INVALID")
+				}
+				return mediaIDUpdates(808), nil
+			},
+		}
+
+		id, err := NewTelegramPlugin().sendMedia(context.Background(), fakeTelegramClient(inv), peer, "album caption", newAtts(), 99, false, 0)
+		if err != nil {
+			t.Fatalf("sendMedia(álbum) falló: %v", err)
+		}
+		if id != "808" {
+			t.Fatalf("id = %q, se esperaba 808", id)
+		}
+		if len(inv.sendMultiMediaReqs) != 2 {
+			t.Fatalf("pedidos MessagesSendMultiMedia = %d, se esperaban 2", len(inv.sendMultiMediaReqs))
+		}
+		second := inv.sendMultiMediaReqs[1]
+		if !reflect.DeepEqual(second.Peer, peer.peer) {
+			t.Fatalf("peer del reintento = %#v, se esperaba %#v", second.Peer, peer.peer)
+		}
+		if wantReply := inputReplyTo(42, 99); !reflect.DeepEqual(second.ReplyTo, wantReply) {
+			t.Fatalf("reply del reintento = %#v, se esperaba %#v", second.ReplyTo, wantReply)
+		}
+		if len(second.MultiMedia) != 2 {
+			t.Fatalf("items del reintento = %d, se esperaban 2", len(second.MultiMedia))
+		}
+		for i, wantName := range []string{"notas.md", "foto.png"} {
+			doc := requireUploadedDocument(t, second.MultiMedia[i].Media)
+			if doc.MimeType != "application/octet-stream" || !doc.ForceFile {
+				t.Fatalf("item %d del reintento = %+v, se esperaba application/octet-stream con ForceFile", i, doc)
+			}
+			requireFilenameAttribute(t, doc.Attributes, wantName)
+		}
+		if second.MultiMedia[0].Message != "album caption" || second.MultiMedia[1].Message != "" {
+			t.Fatalf("captions del reintento = [%q, %q], se esperaba [%q, %q]",
+				second.MultiMedia[0].Message, second.MultiMedia[1].Message, "album caption", "")
+		}
+	})
+
+	t.Run("no_reintenta_el_album_mas_de_una_vez", func(t *testing.T) {
+		inv := &fakeTelegramInvoker{
+			sendMultiMediaFn: func(_ int, _ *tg.MessagesSendMultiMediaRequest) (tg.UpdatesClass, error) {
+				return nil, tgerr.New(400, "MEDIA_FILE_INVALID")
+			},
+		}
+
+		if _, err := NewTelegramPlugin().sendMedia(context.Background(), fakeTelegramClient(inv), peer, "album caption", newAtts(), 99, false, 0); err == nil {
+			t.Fatal("se esperaba error cuando el reintento del álbum también falla")
+		}
+		if len(inv.sendMultiMediaReqs) != 2 {
+			t.Fatalf("pedidos MessagesSendMultiMedia = %d, se esperaban 2", len(inv.sendMultiMediaReqs))
+		}
+	})
+
+	t.Run("no_reintenta_errores_de_permisos", func(t *testing.T) {
+		inv := &fakeTelegramInvoker{
+			sendMultiMediaFn: func(_ int, _ *tg.MessagesSendMultiMediaRequest) (tg.UpdatesClass, error) {
+				return nil, tgerr.New(403, "CHAT_WRITE_FORBIDDEN")
+			},
+		}
+
+		if _, err := NewTelegramPlugin().sendMedia(context.Background(), fakeTelegramClient(inv), peer, "album caption", newAtts(), 99, false, 0); err == nil {
+			t.Fatal("se esperaba el error CHAT_WRITE_FORBIDDEN")
+		}
+		if len(inv.sendMultiMediaReqs) != 1 {
+			t.Fatalf("pedidos MessagesSendMultiMedia = %d, se esperaba 1", len(inv.sendMultiMediaReqs))
+		}
+	})
 }
