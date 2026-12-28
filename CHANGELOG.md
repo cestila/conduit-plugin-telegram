@@ -9,6 +9,8 @@ Every pull request with a user-visible change adds an entry under
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-28
+
 ### Fixed
 
 - Outgoing attachments no longer fail with Telegram's `MEDIA_FILE_INVALID`,
